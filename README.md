@@ -278,8 +278,16 @@ limits, preserve a backup and contact support; do not overwrite the only copy.
 
 ### Release verification
 
-Releases use stable `vX.Y.Z` tags that must exactly match the package version
-at that tag. Published assets include Linux and macOS archives, the Linux
+After both Linux and macOS CI pass on a push to `main`, CI creates a
+lightweight `vYYYY.MM.DD.RUN_NUMBER` tag at the tested commit. The date comes
+from the workflow run's original creation time in UTC, so reruns use the same
+tag. CI accepts an existing identical lightweight ref but never moves or
+deletes a tag. Calendar tags do not change the Cargo version, build release
+artifacts, or publish a GitHub Release. A GitHub Release for a calendar tag may
+be created manually later.
+
+Automated binary releases use stable `vX.Y.Z` tags that must exactly match the
+package version at that tag. Published assets include Linux and macOS archives, the Linux
 CycloneDX SBOM, and `SHA256SUMS.txt`. A configured signing key must produce
 `SHA256SUMS.txt.minisig` or release publication fails. Without one, the release
 includes `RELEASE-SIGNATURE-STATUS.txt` explicitly identifying it as unsigned.
