@@ -1,5 +1,5 @@
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 use crate::tui::app::{App, FormField, View};
 use crate::tui::theme::Theme;
@@ -22,12 +22,13 @@ fn field_line<'a>(
 
 pub fn render_form(f: &mut Frame, app: &App) {
     let theme = Theme::default();
+    let message = app.toast_message();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1), // title
             Constraint::Min(1),    // form
-            Constraint::Length(1), // footer
+            Constraint::Length(if message.is_some() { 3 } else { 1 }),
         ])
         .split(f.area());
 
@@ -83,6 +84,11 @@ pub fn render_form(f: &mut Frame, app: &App) {
     f.render_widget(password_para, inner[2]);
     f.render_widget(notes_para, inner[3]);
 
-    let footer = "Esc=cancel | Tab/Shift-Tab=switch | Enter=submit";
-    f.render_widget(Paragraph::new(footer).style(theme.toast_style()), chunks[2]);
+    let footer = message.unwrap_or("Esc=cancel | Tab/Shift-Tab=switch | Enter=submit");
+    f.render_widget(
+        Paragraph::new(footer)
+            .wrap(Wrap { trim: true })
+            .style(theme.toast_style()),
+        chunks[2],
+    );
 }

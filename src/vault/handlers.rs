@@ -17,7 +17,7 @@ use crate::session_management::cleanup::{
 };
 use crate::vault::models::{AddOptions, VaultData, VaultEntry};
 use crate::vault::ports::{CoreRng, GenPolicy, PasswordGenerator};
-use crate::vault::service::VaultService;
+use crate::vault::service::{VaultService, VaultUpdate};
 use inquire::{Confirm, Password, Text};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::json;
@@ -80,8 +80,15 @@ impl<'config> Vault<'config> {
             .map_err(|error| vault_error("failed to load vault", error))
     }
 
-    async fn save_vault(service: Arc<VaultService>, data: VaultData) -> VaultResult<()> {
-        spawn_blocking(move || service.save(&data))
+    async fn begin_update(service: Arc<VaultService>) -> VaultResult<VaultUpdate> {
+        spawn_blocking(move || service.begin_update())
+            .await
+            .map_err(|_| join_error("preparing vault update"))?
+            .map_err(|error| vault_error("cannot update vault", error))
+    }
+
+    async fn commit_update(service: Arc<VaultService>, update: VaultUpdate) -> VaultResult<()> {
+        spawn_blocking(move || service.commit_update(&update))
             .await
             .map_err(|_| join_error("saving vault"))?
             .map_err(|error| vault_error("failed to save vault", error))
@@ -229,7 +236,7 @@ impl<'config> Vault<'config> {
     }
 
     pub async fn handle_add(&self, opts: AddOptions) -> VaultResult<()> {
-        let mut vault = Self::load_vault(self.service.clone()).await?;
+        let mut update = Self::begin_update(self.service.clone()).await?;
 
         // Determine label/username/notes (use provided flags or prompt)
         let label = if let Some(l) = opts.label.clone() {
@@ -237,7 +244,7 @@ impl<'config> Vault<'config> {
         } else {
             EntryLabel::from(Text::new("Label (key)").prompt()?)
         };
-        if vault.entries.iter().any(|e| e.label == label) {
+        if update.data.entries.iter().any(|e| e.label == label) {
             println!("❌ Entry with label '{label}' already exists.");
             return Ok(());
         }
@@ -318,8 +325,8 @@ impl<'config> Vault<'config> {
             notes: if notes.is_empty() { None } else { Some(notes) },
         };
 
-        vault.entries.push(entry);
-        Self::save_vault(self.service.clone(), vault).await?;
+        update.data.entries.push(entry);
+        Self::commit_update(self.service.clone(), update).await?;
         println!("✅ Entry saved.");
 
         Ok(())
@@ -327,8 +334,8 @@ impl<'config> Vault<'config> {
 
     pub async fn handle_rm(&self, key: &str, yes: bool) -> VaultResult<()> {
         // Load to check existence and optionally confirm
-        let data = Self::load_vault(self.service.clone()).await?;
-        if !Self::has_entry(&data, key) {
+        let update = Self::begin_update(self.service.clone()).await?;
+        if !Self::has_entry(&update.data, key) {
             Self::print_entry_not_found(key);
             return Ok(());
         }
@@ -344,14 +351,13 @@ impl<'config> Vault<'config> {
 
         let svc_rm = self.service.clone();
         let key_owned = key.to_string();
-        let removed = spawn_blocking(move || svc_rm.remove_entry(&key_owned))
+        let removed = spawn_blocking(move || svc_rm.remove_in_update(update, &key_owned))
             .await
             .map_err(|_| join_error("removing entry"))?
             .map_err(|e| vault_error("failed to remove entry", e))?;
         if removed {
             println!("🗑️ Entry '{key}' removed.");
         } else {
-            // Should not happen due to pre-check, but handle race
             Self::print_entry_not_found(key);
         }
         Ok(())

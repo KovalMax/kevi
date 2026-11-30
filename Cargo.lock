@@ -2217,6 +2217,7 @@ dependencies = [
  "ratatui",
  "ring",
  "ron",
+ "rustix 1.1.4",
  "secrecy",
  "security-framework",
  "serde",

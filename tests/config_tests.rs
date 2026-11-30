@@ -5,6 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
+#[path = "support/private_config.rs"]
+mod private_config;
+
 fn write_config_file(_dir: &Path, content: &str) {
     // Honor KEVI_CONFIG_DIR to avoid cross-test interference
     let base = env::var("KEVI_CONFIG_DIR").unwrap_or_else(|_| {
@@ -14,9 +17,8 @@ fn write_config_file(_dir: &Path, content: &str) {
             .to_string()
     });
     let kevi_dir = PathBuf::from(base).join("kevi");
-    let _ = fs::create_dir_all(&kevi_dir);
     let path = kevi_dir.join("config.toml");
-    fs::write(path, content).expect("write config file");
+    private_config::write_private_config(&path, content);
 }
 
 #[test]

@@ -2,15 +2,15 @@ use crate::app::wiring::create_vault_service;
 use crate::cli::clap_models::{
     Cli, Commands, GetFieldArg, OtpAlgorithmArg, OtpCommand, ProfileCommand,
 };
-use crate::config::app_config::{
-    load_file_config_with_path, save_file_config, Config, FileProfileConfig,
-};
+use crate::config::app_config::{save_file_config, Config, ConfigLoadError, FileProfileConfig};
+use crate::config::persistence;
 use crate::domain::{EntryLabel, OtpName};
 use crate::error::KeviError;
 use crate::otp::handlers::{
     OtpAddOptions, OtpGetOptions, OtpHandlers, OtpListOptions, OtpRemoveOptions,
 };
 use crate::otp::models::OtpAlgorithm;
+use crate::session_management::cleanup::{clear_with, CacheCleanup, SystemCacheCleanup};
 use crate::tui;
 use crate::vault::handlers::{GetField, Vault};
 use crate::vault::models::AddOptions;
@@ -20,7 +20,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 fn load_config(path: Option<PathBuf>, profile: Option<String>) -> Result<Config, KeviError> {
-    Config::create(path, profile).map_err(KeviError::from)
+    Config::try_create(path, profile).map_err(config_error)
+}
+
+fn config_error(error: ConfigLoadError) -> KeviError {
+    match error {
+        ConfigLoadError::Profile(error) => error.into(),
+        other => KeviError::cli(other.to_string()),
+    }
 }
 
 pub async fn run() -> Result<(), KeviError> {
@@ -124,9 +131,12 @@ pub async fn run() -> Result<(), KeviError> {
             vault.handle_unlock(ttl).await?;
         }
         Commands::Lock { path } => {
-            let config = load_config(path.map(PathBuf::from), cli.profile.clone())?;
-            let vault = Vault::create(&config);
-            vault.handle_lock().await?;
+            tokio::task::spawn_blocking(move || {
+                lock_with(path.map(PathBuf::from), cli.profile, &SystemCacheCleanup)
+            })
+            .await
+            .map_err(|_| KeviError::vault("clearing derived key session (task join error)"))??;
+            println!("🔒 Locked (derived-key session cleared).");
         }
         Commands::Tui { path } => {
             if let Some(path_arg) = path.as_deref() {
@@ -155,10 +165,13 @@ pub async fn run() -> Result<(), KeviError> {
 }
 
 async fn handle_profile_commands(cmd: ProfileCommand) -> Result<(), KeviError> {
-    let (path, mut cfg) = load_file_config_with_path();
+    let path = persistence::config_path()
+        .and_then(|path| path.ok_or(ConfigLoadError::NoConfigDirectory))
+        .map_err(config_error)?;
+    let mut cfg = persistence::load(&path).map_err(config_error)?;
     let profiles = cfg.profiles.get_or_insert_with(Default::default);
 
-    match cmd {
+    let success = match cmd {
         ProfileCommand::List => {
             let default = cfg.default_profile.as_deref();
             if profiles.is_empty() {
@@ -173,6 +186,7 @@ async fn handle_profile_commands(cmd: ProfileCommand) -> Result<(), KeviError> {
                     }
                 }
             }
+            return Ok(());
         }
         ProfileCommand::Show { name } => {
             if let Some(p) = profiles.get(&name) {
@@ -183,6 +197,7 @@ async fn handle_profile_commands(cmd: ProfileCommand) -> Result<(), KeviError> {
                 ))
                 .into());
             }
+            return Ok(());
         }
         ProfileCommand::Add {
             name,
@@ -201,7 +216,7 @@ async fn handle_profile_commands(cmd: ProfileCommand) -> Result<(), KeviError> {
                     vault_path: vault_path.clone(),
                 },
             );
-            println!("Profile \"{name}\" set to vault_path: {vault_path}");
+            format!("Profile \"{name}\" set to vault_path: {vault_path}")
         }
         ProfileCommand::Rm { name } => {
             if cfg.default_profile.as_deref() == Some(name.as_str()) {
@@ -211,7 +226,7 @@ async fn handle_profile_commands(cmd: ProfileCommand) -> Result<(), KeviError> {
                 .into());
             }
             if profiles.remove(&name).is_some() {
-                println!("Removed profile \"{name}\".");
+                format!("Removed profile \"{name}\".")
             } else {
                 return Err(ProfileCommandError::Message(format!(
                     "profile \"{name}\" is not defined; run `kevi profile list`."
@@ -222,11 +237,11 @@ async fn handle_profile_commands(cmd: ProfileCommand) -> Result<(), KeviError> {
         ProfileCommand::Default { name, clear } => {
             if clear {
                 cfg.default_profile = None;
-                println!("Default profile cleared.");
+                "Default profile cleared.".into()
             } else if let Some(name) = name {
                 if profiles.contains_key(&name) {
                     cfg.default_profile = Some(name.clone());
-                    println!("Default profile set to \"{name}\".");
+                    format!("Default profile set to \"{name}\".")
                 } else {
                     return Err(ProfileCommandError::Message(format!(
                         "profile \"{name}\" is not defined; run `kevi profile list`."
@@ -238,13 +253,15 @@ async fn handle_profile_commands(cmd: ProfileCommand) -> Result<(), KeviError> {
                     Some(name) => println!("Default profile: {name}"),
                     None => println!("No default profile set."),
                 }
+                return Ok(());
             }
         }
-    }
+    };
 
     save_file_config(&path, &cfg)
         .await
         .map_err(ProfileCommandError::from)?;
+    println!("{success}");
     Ok(())
 }
 
@@ -353,3 +370,19 @@ fn create_config_and_vault_service(
 
     Ok((config, service))
 }
+
+fn lock_with(
+    path: Option<PathBuf>,
+    profile: Option<String>,
+    cleanup: &dyn CacheCleanup,
+) -> Result<(), KeviError> {
+    let path = match path {
+        Some(path) => path,
+        None => load_config(None, profile)?.vault_path.into(),
+    };
+    clear_with(&path, cleanup)
+}
+
+#[cfg(test)]
+#[path = "runner_test.rs"]
+mod tests;

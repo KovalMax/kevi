@@ -1,7 +1,8 @@
 use crate::cryptography::primitives::{decrypt_vault, encrypt_vault};
 use crate::domain::VaultResult;
 use crate::error::KeviError;
-use crate::filesystem::secure::write_with_backups;
+use crate::filesystem::secure::write_with_backups_n;
+use crate::vault::backup_count;
 use crate::vault::models::VaultData;
 use ron::ser::PrettyConfig;
 use std::fs::File;
@@ -46,6 +47,9 @@ pub fn load_vault_file(path: &Path, password: &str) -> VaultResult<VaultData> {
 
 /// Serialize VaultData, encrypt with password, and save atomically to disk.
 pub fn save_vault_file(data: &VaultData, path: &Path, password: &str) -> VaultResult<()> {
+    let backups = backup_count::from_env()
+        .map_err(KeviError::vault)?
+        .unwrap_or(backup_count::DEFAULT);
     let pretty = PrettyConfig::new()
         .depth_limit(3)
         .separate_tuple_members(true)
@@ -53,7 +57,7 @@ pub fn save_vault_file(data: &VaultData, path: &Path, password: &str) -> VaultRe
     let serialized =
         ron::ser::to_string_pretty(data, pretty).map_err(|e| KeviError::vault(e.to_string()))?;
     let ciphertext = encrypt_vault(serialized.as_bytes(), password)?;
-    write_with_backups(path, &ciphertext)
+    write_with_backups_n(path, &ciphertext, backups)
 }
 
 #[cfg(test)]

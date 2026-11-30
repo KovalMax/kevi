@@ -1,6 +1,5 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
-use std::fs;
 use tempfile::tempdir;
 
 fn config_path(config_dir: &std::path::Path) -> std::path::PathBuf {
@@ -11,7 +10,6 @@ fn config_path(config_dir: &std::path::Path) -> std::path::PathBuf {
 fn profile_show_missing_fails_with_actionable_message() {
     let td = tempdir().expect("tempdir");
     let config_dir = td.path().join("config");
-    fs::create_dir_all(config_dir.join("kevi")).expect("create config");
 
     let mut cmd = Command::cargo_bin("kevi").expect("binary");
     cmd.env("KEVI_CONFIG_DIR", &config_dir)
@@ -27,7 +25,6 @@ fn profile_show_missing_fails_with_actionable_message() {
 fn profile_add_duplicate_without_override_fails() {
     let td = tempdir().expect("tempdir");
     let config_dir = td.path().join("config");
-    fs::create_dir_all(config_dir.join("kevi")).expect("create config");
 
     let mut first_add = Command::cargo_bin("kevi").expect("binary");
     first_add
@@ -57,7 +54,6 @@ fn profile_add_duplicate_without_override_fails() {
 fn profile_remove_default_fails_until_default_cleared() {
     let td = tempdir().expect("tempdir");
     let config_dir = td.path().join("config");
-    fs::create_dir_all(config_dir.join("kevi")).expect("create config");
 
     let mut add_cmd = Command::cargo_bin("kevi").expect("binary");
     add_cmd
@@ -109,7 +105,6 @@ fn profile_remove_default_fails_until_default_cleared() {
 fn profile_default_unknown_fails() {
     let td = tempdir().expect("tempdir");
     let config_dir = td.path().join("config");
-    fs::create_dir_all(config_dir.join("kevi")).expect("create config");
 
     let mut cmd = Command::cargo_bin("kevi").expect("binary");
     cmd.env("KEVI_CONFIG_DIR", &config_dir)
@@ -125,7 +120,6 @@ fn profile_default_unknown_fails() {
 fn profile_config_file_kept_consistent_after_clear() {
     let td = tempdir().expect("tempdir");
     let config_dir = td.path().join("config");
-    fs::create_dir_all(config_dir.join("kevi")).expect("create config");
 
     let mut add_cmd = Command::cargo_bin("kevi").expect("binary");
     add_cmd
@@ -153,7 +147,7 @@ fn profile_config_file_kept_consistent_after_clear() {
         .arg("--clear");
     clear_cmd.assert().success();
 
-    let content = fs::read_to_string(config_path(&config_dir)).expect("read config");
+    let content = std::fs::read_to_string(config_path(&config_dir)).expect("read config");
     assert!(content.contains("[profiles.work]"));
     assert!(!content.contains("default_profile = \"work\""));
 }
