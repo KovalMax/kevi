@@ -1,10 +1,11 @@
 use crate::domain::VaultResult;
 use crate::error::KeviError;
-use crate::filesystem::secure::write_with_backups_n;
+use crate::filesystem::secure;
+use crate::vault::backup_count;
 use crate::vault::ports::{ByteStore, CoreByteStore};
 use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::io::{ErrorKind, Read};
+use std::path::PathBuf;
 
 pub struct FileByteStore {
     path: PathBuf,
@@ -12,9 +13,12 @@ pub struct FileByteStore {
 }
 
 impl FileByteStore {
-    /// Construct with backups count resolved from environment (KEVI_BACKUPS) or default 2.
+    /// Construct with the default backup count. Does not read the environment.
     pub fn new(path: PathBuf) -> Self {
-        Self { path, backups: 2 }
+        Self {
+            path,
+            backups: backup_count::DEFAULT,
+        }
     }
 
     /// Preferred: construct with explicit backups count to avoid env coupling.
@@ -27,23 +31,15 @@ impl CoreByteStore for FileByteStore {
     type Error = KeviError;
 
     fn read(&self) -> VaultResult<Vec<u8>> {
-        let path = &self.path;
-        if !Path::new(path).exists() {
-            return Ok(Vec::new());
+        match File::open(&self.path) {
+            Ok(file) => read_bytes(file),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+            Err(_) => Err(KeviError::vault("Failed to open vault file")),
         }
-        let mut f = File::open(path).map_err(|_| KeviError::vault("Failed to open vault file"))?;
-
-        let mut buf = Vec::new();
-        f.read_to_end(&mut buf)
-            .map_err(|_| KeviError::vault("Failed to read vault file into buffer"))?;
-        Ok(buf)
     }
 
     fn write(&self, bytes: &[u8]) -> VaultResult<()> {
-        match write_with_backups_n(&self.path, bytes, self.backups) {
-            Ok(()) => Ok(()),
-            Err(e) => Err(KeviError::vault(e.to_string())),
-        }
+        secure::write_with_backups_n(&self.path, bytes, self.backups).map_err(store_error)
     }
 }
 
@@ -54,5 +50,30 @@ impl ByteStore for FileByteStore {
 
     fn write(&self, bytes: &[u8]) -> VaultResult<()> {
         CoreByteStore::write(self, bytes)
+    }
+
+    fn read_for_update(&self) -> VaultResult<Option<Vec<u8>>> {
+        secure::open_for_update(&self.path, self.backups)
+            .map_err(store_error)?
+            .map(read_bytes)
+            .transpose()
+    }
+
+    fn write_new(&self, bytes: &[u8]) -> VaultResult<()> {
+        secure::write_new(&self.path, bytes, self.backups).map_err(store_error)
+    }
+}
+
+fn read_bytes(mut file: File) -> VaultResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|_| KeviError::vault("Failed to read vault file into buffer"))?;
+    Ok(bytes)
+}
+
+fn store_error(error: KeviError) -> KeviError {
+    match error {
+        KeviError::Vault(_) => error,
+        other => KeviError::vault(other.to_string()),
     }
 }

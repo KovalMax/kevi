@@ -2,8 +2,10 @@ use assert_cmd::Command;
 use kevi::api::{save_vault_file, VaultData, VaultEntry};
 use predicates::prelude::*;
 use secrecy::SecretString;
-use std::fs;
 use tempfile::tempdir;
+
+#[path = "support/private_config.rs"]
+mod private_config;
 
 fn seed_vault(path: &std::path::Path, label: &str, secret: &str) {
     let data = VaultData {
@@ -22,7 +24,6 @@ fn seed_vault(path: &std::path::Path, label: &str, secret: &str) {
 fn profile_precedence_cli_path_over_profile_over_env() {
     let td = tempdir().expect("tempdir");
     let config_dir = td.path().join("config");
-    fs::create_dir_all(config_dir.join("kevi")).expect("create config dir");
 
     let env_vault = td.path().join("env.ron");
     let profile_vault = td.path().join("profile.ron");
@@ -37,7 +38,7 @@ fn profile_precedence_cli_path_over_profile_over_env() {
         "default_profile = \"work\"\n[profiles.work]\nvault_path = \"{}\"\n",
         profile_vault_for_toml
     );
-    fs::write(config_dir.join("kevi").join("config.toml"), config_toml).expect("write config");
+    private_config::write_private_config(&config_dir.join("kevi").join("config.toml"), config_toml);
 
     // Profile should win over env path.
     let mut profile_cmd = Command::cargo_bin("kevi").expect("binary");

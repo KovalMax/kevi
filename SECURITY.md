@@ -406,12 +406,28 @@ You should:
 * Use filesystem permissions to prevent other users from reading it
   directly.
 
+Kevi writes new ciphertext through a private, exclusively created file in a
+verified destination directory. It syncs that file before replacing the vault
+and syncs the directory after replacement. If that last sync fails, the error
+reports that the vault was replaced but durability is uncertain. This does not
+provide concurrent-writer protection or a guarantee against hardware failure.
+Existing vault symlinks remain readable and lockable; use the target path to
+save (see the [vault symlink decision](docs/adr/0001-vault-symlink-mutations.md)).
+Kevi does not change the permissions of existing directories.
+
 ### Backups
 
 Kevi can keep a configured number of backup copies of the vault file
 when writing changes.
 
-* Backups are encrypted in the same way as the primary vault.
+* Backups of a valid vault preserve its previous ciphertext in numbered files.
+* With backups enabled, Kevi secures the previous vault before replacing the
+  primary. A backup failure is reported, and the primary stays in place.
+  The backup collection is not transactional: older numbered backups may
+  already have been rotated.
+* Reserve `<vault>.1` through `<vault>.N` for backups. Kevi refuses symlinks,
+  hard-linked backup files, and non-regular objects there, but cannot reliably
+  distinguish a standalone vault from a regular backup of the same format.
 * However, the **old ciphertext** may still be useful to an attacker
   attempting to perform offline analysis.
 
@@ -421,6 +437,19 @@ Recommendations:
   historical data.
 * Secure backup locations (external drives, cloud sync) to the same
   degree as the primary vault file.
+
+### Configuration
+
+The Kevi config directory and regular config file must be owned by the
+effective user, with usable owner-only permissions (`0700` / `0600` or
+stricter) and trusted ancestors. Config symlink leaves are refused, including
+with `KEVI_CONFIG_DIR`. On macOS, Kevi inspects extended ACLs on opened
+directories and files instead of trusting mode bits alone. Deny-only ACLs
+are allowed when the requested operation can still be performed; grants and
+unverifiable ACLs are refused. Kevi does not repair ownership, modes, or ACLs
+automatically; review them or move the config to a trusted location. A missing
+config can use defaults, but an unsafe or malformed config is reported and
+preserved. Config writes use private replacement without vault backup rotation.
 
 ### Session file permissions
 

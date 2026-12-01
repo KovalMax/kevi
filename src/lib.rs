@@ -14,8 +14,8 @@ pub mod api {
     pub use crate::cli::runner::run;
 
     pub use crate::config::app_config::{
-        load_file_config_with_path, save_file_config, Config, ConfigError, Defaults, FileConfig,
-        FileProfileConfig, ProfileConfig,
+        load_file_config_with_path, save_file_config, Config, ConfigError, ConfigLoadError,
+        Defaults, FileConfig, FileProfileConfig, ProfileConfig,
     };
 
     pub use crate::domain::{EntryLabel, OtpName, ProfileName, VaultPath, VaultResult};

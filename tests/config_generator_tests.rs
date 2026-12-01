@@ -1,11 +1,13 @@
 use assert_cmd::prelude::*;
 use secrecy::ExposeSecret;
 use std::env;
-use std::fs;
 use std::process::Command;
 use tempfile::tempdir;
 
 use kevi::api::{load_vault_file, VaultData};
+
+#[path = "support/private_config.rs"]
+mod private_config;
 
 fn write_config(_dir: &std::path::Path, content: &str) {
     // Respect KEVI_CONFIG_DIR for isolation
@@ -16,9 +18,8 @@ fn write_config(_dir: &std::path::Path, content: &str) {
             .to_string()
     });
     let kevi_dir = std::path::PathBuf::from(base).join("kevi");
-    let _ = fs::create_dir_all(&kevi_dir);
     let path = kevi_dir.join("config.toml");
-    fs::write(path, content).expect("write config");
+    private_config::write_private_config(&path, content);
 }
 
 #[test]

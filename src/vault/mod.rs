@@ -1,3 +1,4 @@
+pub(crate) mod backup_count;
 pub mod codec;
 pub mod handlers;
 pub mod models;

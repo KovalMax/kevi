@@ -1,113 +1,109 @@
+use super::replacement::{Destination, ParentPolicy};
 use crate::domain::VaultResult;
 use crate::error::KeviError;
-use std::fs::{self, File};
-use std::io::Write;
-#[cfg(target_family = "unix")]
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use crate::vault::backup_count::validate;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
-/// Ensure the parent directory of `path` exists and has restrictive permissions on Unix.
-pub fn ensure_parent_secure(path: &Path) -> VaultResult<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| KeviError::io(format!("Failed to create vault directory: {e}")))?;
-        #[cfg(target_family = "unix")]
-        {
-            let perm = fs::Permissions::from_mode(0o700);
-            let _ = fs::set_permissions(parent, perm);
-        }
-    }
-    Ok(())
+const VAULT_SYMLINK: &str = "vault path is a symbolic link; save using the target path instead";
+const BACKUP_SYMLINK: &str = "backup path is a symbolic link";
+
+/// Stage the new ciphertext, secure the previous ciphertext, then replace the primary.
+pub(crate) fn write_with_backups_n(path: &Path, bytes: &[u8], count: usize) -> VaultResult<()> {
+    persist(path, bytes, count, false)
 }
 
-/// Atomically write `bytes` to `path` with secure permissions (0600 on Unix).
-pub fn atomic_write_secure(path: &Path, bytes: &[u8]) -> VaultResult<()> {
-    let tmp_path: PathBuf = path.with_extension("tmp");
-    {
-        let mut tmp = File::create(&tmp_path)
-            .map_err(|e| KeviError::io(format!("Failed to create temporary vault file: {e}")))?;
-        tmp.write_all(bytes)
-            .map_err(|e| KeviError::io(format!("Failed to write temporary vault file: {e}")))?;
-        let _ = tmp.sync_data();
-    }
-
-    #[cfg(target_family = "unix")]
-    {
-        let perm = fs::Permissions::from_mode(0o600);
-        let _ = fs::set_permissions(&tmp_path, perm);
-    }
-
-    fs::rename(&tmp_path, path)
-        .map_err(|e| KeviError::io(format!("Failed to replace vault file atomically: {e}")))?;
-    if let Some(parent) = path.parent() {
-        if let Ok(dir) = File::open(parent) {
-            let _ = dir.sync_all();
-        }
-    }
-    Ok(())
+pub(crate) fn write_new(path: &Path, bytes: &[u8], count: usize) -> VaultResult<()> {
+    persist(path, bytes, count, true)
 }
 
-#[cfg(target_family = "unix")]
-fn set_perm_0600(path: &Path) {
-    if let Ok(meta) = fs::metadata(path) {
-        let mut perm = meta.permissions();
-        perm.set_mode(0o600);
-        let _ = fs::set_permissions(path, perm);
+pub(crate) fn open_for_update(path: &Path, count: usize) -> VaultResult<Option<File>> {
+    validate(count).map_err(KeviError::vault)?;
+    let Some(destination) =
+        Destination::open(path, false, ParentPolicy::Vault).map_err(directory_error)?
+    else {
+        return Ok(None);
+    };
+    open_primary(&destination)
+}
+
+fn open_primary(destination: &Destination) -> VaultResult<Option<File>> {
+    destination
+        .open_regular(destination.name(), false, VAULT_SYMLINK)
+        .map_err(|error| KeviError::io(format!("cannot verify vault destination: {error}")))
+}
+
+fn directory_error(error: io::Error) -> KeviError {
+    KeviError::io(format!("cannot verify vault directory: {error}"))
+}
+
+fn persist(path: &Path, bytes: &[u8], count: usize, new_only: bool) -> VaultResult<()> {
+    let count = validate(count).map_err(KeviError::vault)?;
+    let destination = Destination::open(path, true, ParentPolicy::Vault)
+        .and_then(|destination| destination.ok_or_else(|| io::Error::other("missing destination")))
+        .map_err(directory_error)?;
+    let name = destination.name();
+    let original = open_primary(&destination)?;
+    if new_only && original.is_some() {
+        return Err(KeviError::vault(
+            "vault already exists; authenticate it before replacing it",
+        ));
     }
+    let primary = destination
+        .prepare(|file| file.write_all(bytes))
+        .map_err(|error| KeviError::io(format!("cannot prepare vault replacement: {error}")))?;
+
+    let backup_result = match original {
+        Some(original) if count > 0 => secure_previous(&destination, original, count),
+        _ => Ok(()),
+    };
+    if let Err(error) = backup_result {
+        let error = primary.abort(error);
+        return Err(KeviError::io(format!(
+            "vault backup failed; the primary was not replaced: {error}"
+        )));
+    }
+    let replacement = if new_only {
+        primary.commit_new(name)
+    } else {
+        primary.commit(name)
+    };
+    replacement.map_err(|error| KeviError::io(format!("vault replacement: {error}")))
 }
 
-fn backup_path(path: &Path, n: usize) -> PathBuf {
-    // Append .n to the filename path
-    PathBuf::from(format!("{}.{n}", path.display()))
-}
-
-fn backup_count_from_env() -> usize {
-    std::env::var("KEVI_BACKUPS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(2)
-}
-
-/// Rotate backups and write atomically, keeping up to N backups.
-/// Backups are named `<file>.1`, `<file>.2`, ..., `<file>.N`.
-pub fn write_with_backups_n(path: &Path, bytes: &[u8], n: usize) -> VaultResult<()> {
-    ensure_parent_secure(path)?;
-    if n > 0 {
-        // Remove the oldest if exists
-        let oldest = backup_path(path, n);
-        let _ = fs::remove_file(&oldest);
-
-        // Shift backups: n-1 -> n, ..., 1 -> 2
-        for i in (1..=n - 1).rev() {
-            let src = backup_path(path, i);
-            let dst = backup_path(path, i + 1);
-            if src.exists() {
-                let _ = fs::rename(&src, &dst);
-                #[cfg(target_family = "unix")]
-                {
-                    set_perm_0600(&dst);
-                }
+fn secure_previous(destination: &Destination, mut original: File, count: usize) -> io::Result<()> {
+    let backup_name = |index| {
+        let mut name = OsString::from(destination.name());
+        name.push(format!(".{index}"));
+        name
+    };
+    // Refuse unsafe numbered objects before rotating; copying the current ciphertext
+    // into a separate private file never moves or changes the current primary.
+    let mut present = Vec::with_capacity(count);
+    for index in 1..=count {
+        let backup = destination.open_regular(&backup_name(index), true, BACKUP_SYMLINK)?;
+        if let Some(file) = &backup {
+            if file.metadata()?.nlink() != 1 {
+                return Err(io::Error::other(
+                    "numbered backup has another filesystem link",
+                ));
             }
         }
-
-        // Move the current file to .1
-        if path.exists() {
-            let first = backup_path(path, 1);
-            let _ = fs::rename(path, &first);
-            #[cfg(target_family = "unix")]
-            {
-                set_perm_0600(&first);
+        present.push(backup.is_some());
+    }
+    let backup = destination.prepare(|temporary| {
+        io::copy(&mut original, temporary)?;
+        Ok(())
+    })?;
+    for index in (1..count).rev() {
+        if present[index - 1] {
+            if let Err(error) = destination.rotate(&backup_name(index), &backup_name(index + 1)) {
+                return Err(backup.abort(error));
             }
         }
     }
-
-    // Finally, write the new file atomically
-    atomic_write_secure(path, bytes)?;
-    Ok(())
-}
-
-/// Deprecated: env-coupled variant kept for compatibility. Prefer `write_with_backups_n`.
-pub fn write_with_backups(path: &Path, bytes: &[u8]) -> VaultResult<()> {
-    let n = backup_count_from_env();
-    write_with_backups_n(path, bytes, n)
+    backup.commit(&backup_name(1))
 }

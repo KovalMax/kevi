@@ -1,6 +1,6 @@
 use kevi::api::*;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
     Arc, Mutex,
 };
 use std::time::Duration;
@@ -71,6 +71,253 @@ fn vault_bytes() -> Vec<u8> {
         "dummy-password",
     )
     .unwrap()
+}
+
+struct UncertainWrite(Bytes);
+
+impl ByteStore for UncertainWrite {
+    fn read(&self) -> VaultResult<Vec<u8>> {
+        self.0.read()
+    }
+
+    fn write(&self, bytes: &[u8]) -> VaultResult<()> {
+        self.0.write(bytes)?;
+        Err(KeviError::io("file was replaced; durability is uncertain"))
+    }
+}
+
+#[tokio::test]
+async fn tui_add_retry_keeps_single_entry_after_uncertain_durability() {
+    use crossterm::event::KeyCode;
+
+    let cache = Arc::new(Cache::default());
+    let store = Arc::new(UncertainWrite(Bytes {
+        value: Mutex::new(vault_bytes()),
+        ..Bytes::default()
+    }));
+    let service = Arc::new(VaultService::new(
+        store.clone(),
+        RonCodec,
+        resolver(
+            cache.clone(),
+            Arc::new(TestClock(AtomicU64::new(100))),
+            "dummy-password",
+            60,
+        ),
+    ));
+    let mut app = App::new(Vec::new());
+    app.enter_add();
+    app.form_label = "fixture".into();
+    app.form_password = "fixture".into();
+    app.handle_key_event(KeyCode::Enter, 0, service.clone())
+        .await
+        .unwrap();
+    assert!(matches!(app.view, View::AddModal));
+    assert!(app
+        .toast_message()
+        .unwrap()
+        .contains("durability is uncertain"));
+    assert_eq!(cache.calls.lock().unwrap().1, 0);
+    let replaced = store.read().unwrap();
+
+    app.handle_key_event(KeyCode::Enter, 0, service)
+        .await
+        .unwrap();
+    assert!(matches!(app.view, View::AddModal));
+    assert!(app.toast_message().unwrap().contains("Label exists"));
+    assert_eq!(*store.0.writes.lock().unwrap(), 1);
+    assert_eq!(store.read().unwrap(), replaced);
+    assert_eq!(cache.calls.lock().unwrap().1, 0);
+    let plain = decrypt_vault(&replaced, "dummy-password").unwrap();
+    let entries = RonCodec.decode(&plain).unwrap().entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].label, "fixture");
+}
+
+struct ChangedSnapshot {
+    original: Vec<u8>,
+    current: Vec<u8>,
+    reads: AtomicUsize,
+    writes: AtomicUsize,
+}
+
+impl ByteStore for ChangedSnapshot {
+    fn read(&self) -> VaultResult<Vec<u8>> {
+        if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(self.original.clone())
+        } else {
+            Ok(self.current.clone())
+        }
+    }
+
+    fn write(&self, _: &[u8]) -> VaultResult<()> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[test]
+fn mutation_refuses_stale_authenticated_snapshot_without_write_or_publication() {
+    let cache = Arc::new(Cache::default());
+    let store = Arc::new(ChangedSnapshot {
+        original: vault_bytes(),
+        current: vault_bytes(),
+        reads: AtomicUsize::new(0),
+        writes: AtomicUsize::new(0),
+    });
+    let service = VaultService::new(
+        store.clone(),
+        RonCodec,
+        resolver(
+            cache.clone(),
+            Arc::new(TestClock(AtomicU64::new(100))),
+            "dummy-password",
+            60,
+        ),
+    );
+    let error = service
+        .add_entry(VaultEntry {
+            label: "fixture".into(),
+            username: None,
+            password: secrecy::SecretString::from("fixture"),
+            notes: None,
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("vault changed before save"));
+    assert_eq!(store.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(store.writes.load(Ordering::SeqCst), 0);
+    assert_eq!(*cache.calls.lock().unwrap(), (1, 0));
+}
+
+#[tokio::test]
+async fn cold_mutations_acquire_once_and_publish_only_after_success() {
+    let original = vault_bytes();
+    for fail in [false, true] {
+        let acquisitions = Arc::new(AtomicUsize::new(0));
+        let count = acquisitions.clone();
+        let cache = Arc::new(Cache::default());
+        let resolver = CachedKeyResolver::with_adapters(
+            cache.clone(),
+            Arc::new(TestClock(AtomicU64::new(100))),
+            Duration::from_secs(60),
+            Arc::new(|_| {}),
+        )
+        .with_password_source(Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok("dummy-password".into())
+        }));
+        let store = Arc::new(Bytes {
+            value: Mutex::new(original.clone()),
+            fail,
+            ..Bytes::default()
+        });
+        let store_port: Arc<dyn ByteStore> = store.clone();
+        let codec: Arc<dyn VaultCodec> = Arc::new(RonCodec);
+        let resolver: Arc<dyn KeyResolver> = Arc::new(resolver);
+        let service = Arc::new(VaultService::new(store_port, codec, resolver));
+        let reset_cache = || {
+            *cache.value.lock().unwrap() = None;
+            *cache.calls.lock().unwrap() = (0, 0);
+            acquisitions.store(0, Ordering::SeqCst);
+        };
+        let entry = VaultEntry {
+            label: "fixture".into(),
+            username: None,
+            password: secrecy::SecretString::from("fixture"),
+            notes: None,
+        };
+        assert_eq!(service.add_entry(entry).is_err(), fail);
+        assert_eq!(acquisitions.load(Ordering::SeqCst), 1);
+        assert_eq!(*cache.calls.lock().unwrap(), (1, usize::from(!fail)));
+        assert_eq!(*store.value.lock().unwrap() == original, fail);
+
+        reset_cache();
+        let mut app = App::new(Vec::new());
+        app.enter_add();
+        app.form_label = "tui-fixture".into();
+        app.form_password = "fixture".into();
+        app.handle_key_event(crossterm::event::KeyCode::Enter, 0, service.clone())
+            .await
+            .unwrap();
+        assert_eq!(app.toast_message() == Some("Saved"), !fail);
+        assert_eq!(acquisitions.load(Ordering::SeqCst), 1);
+        assert_eq!(*cache.calls.lock().unwrap(), (1, usize::from(!fail)));
+        if !fail {
+            use crossterm::event::KeyCode;
+
+            reset_cache();
+            app.enter_edit();
+            app.form_label = "edited-fixture".into();
+            app.handle_key_event(KeyCode::Enter, 0, service.clone())
+                .await
+                .unwrap();
+            assert_eq!(app.toast_message(), Some("Saved"));
+            assert_eq!(acquisitions.load(Ordering::SeqCst), 1);
+            assert_eq!(*cache.calls.lock().unwrap(), (1, 1));
+
+            reset_cache();
+            app.enter_confirm_delete();
+            app.handle_key_event(KeyCode::Esc, 0, service.clone())
+                .await
+                .unwrap();
+            assert_eq!(acquisitions.load(Ordering::SeqCst), 0);
+            assert_eq!(*cache.calls.lock().unwrap(), (0, 0));
+            app.enter_confirm_delete();
+            app.handle_key_event(KeyCode::Char('y'), 0, service.clone())
+                .await
+                .unwrap();
+            assert_eq!(app.toast_message(), Some("Deleted"));
+            assert_eq!(acquisitions.load(Ordering::SeqCst), 1);
+            assert_eq!(*cache.calls.lock().unwrap(), (1, 1));
+        }
+
+        reset_cache();
+        let config = Config {
+            vault_path: std::path::PathBuf::from("unused-fixture").into(),
+            clipboard_ttl: None,
+            backups: Some(0),
+            generator_length: None,
+            generator_words: None,
+            generator_sep: None,
+            avoid_ambiguous: None,
+            default_profile: None,
+            profiles: Default::default(),
+        };
+        let otp = OtpHandlers::create(&config, service.clone());
+        let options = OtpAddOptions {
+            name: "fixture-otp".into(),
+            secret: Some("JBSWY3DPEHPK3PXP".into()),
+            from_uri: None,
+            issuer: None,
+            username: None,
+            digits: 6,
+            period: 30,
+            algorithm: OtpAlgorithm::Sha1,
+            notes: None,
+            on_duplicate_override: false,
+        };
+        assert_eq!(otp.handle_add(&options).await.is_err(), fail);
+        assert_eq!(acquisitions.load(Ordering::SeqCst), 1);
+        assert_eq!(*cache.calls.lock().unwrap(), (1, usize::from(!fail)));
+        if !fail {
+            reset_cache();
+            otp.handle_remove(OtpRemoveOptions {
+                name: options.name,
+                yes: true,
+            })
+            .await
+            .unwrap();
+            assert_eq!(acquisitions.load(Ordering::SeqCst), 1);
+            assert_eq!(*cache.calls.lock().unwrap(), (1, 1));
+        }
+
+        reset_cache();
+        let writes = *store.writes.lock().unwrap();
+        assert!(!service.remove_entry("not present").unwrap());
+        assert_eq!(acquisitions.load(Ordering::SeqCst), 1);
+        assert_eq!(*cache.calls.lock().unwrap(), (1, 0));
+        assert_eq!(*store.writes.lock().unwrap(), writes);
+    }
 }
 
 #[test]
@@ -243,6 +490,15 @@ fn decode_and_write_failures_do_not_publish() {
             ),
         );
         assert!(service.save(&VaultData::default()).is_err());
+        assert_eq!(cache.calls.lock().unwrap().1, 0);
+        assert_eq!(*bytes.value.lock().unwrap(), original);
+        let entry = VaultEntry {
+            label: "fixture".into(),
+            username: None,
+            password: secrecy::SecretString::from("fixture"),
+            notes: None,
+        };
+        assert!(service.add_entry(entry).is_err());
         assert_eq!(cache.calls.lock().unwrap().1, 0);
         assert_eq!(*bytes.value.lock().unwrap(), original);
     }

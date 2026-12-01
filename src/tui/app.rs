@@ -451,8 +451,19 @@ impl App {
                                     self.form_original_label.clone(),
                                 );
                                 let svc = service.clone();
-                                if is_add {
-                                    let _ = spawn_blocking(move || {
+                                let saved = if is_add {
+                                    spawn_blocking(move || {
+                                        let mut update = svc.begin_update()?;
+                                        if update
+                                            .data
+                                            .entries
+                                            .iter()
+                                            .any(|entry| entry.label == label_for_save)
+                                        {
+                                            return Err(crate::error::KeviError::vault(
+                                                "Label exists",
+                                            ));
+                                        }
                                         let pw_final = if form_pw.is_empty() {
                                             // Generate password via default generator
                                             let gen2 =
@@ -468,38 +479,45 @@ impl App {
                                             password: SecretString::new(pw_final.into()),
                                             notes: notes_opt,
                                         };
-                                        svc.add_entry(entry_real)
+                                        update.data.entries.push(entry_real);
+                                        svc.commit_update(&update)?;
+                                        Ok::<_, crate::error::KeviError>(update.data.entries)
                                     })
                                     .await
-                                    .map_err(TuiError::from)?;
+                                    .map_err(TuiError::from)?
                                 } else {
-                                    let _ = spawn_blocking(move || {
-                                        let mut vault = svc.load()?;
-                                        if let Some(pos) = vault
+                                    spawn_blocking(move || {
+                                        let mut update = svc.begin_update()?;
+                                        if let Some(entry) = update
+                                            .data
                                             .entries
-                                            .iter()
-                                            .position(|e| e.label == original_label)
+                                            .iter_mut()
+                                            .find(|e| e.label == original_label)
                                         {
-                                            vault.entries[pos].label = label_for_save;
-                                            vault.entries[pos].username =
+                                            entry.label = label_for_save;
+                                            entry.username =
                                                 user_opt.map(|u| SecretString::new(u.into()));
-                                            vault.entries[pos].password =
-                                                SecretString::new(form_pw.into());
-                                            vault.entries[pos].notes = notes_opt;
-                                            svc.save(&vault)
+                                            entry.password = SecretString::new(form_pw.into());
+                                            entry.notes = notes_opt;
+                                            svc.commit_update(&update)?;
+                                            Ok(update.data.entries)
                                         } else {
-                                            Ok(())
+                                            Err(crate::error::KeviError::vault(
+                                                "entry no longer exists",
+                                            ))
                                         }
                                     })
                                     .await
-                                    .map_err(TuiError::from)?;
-                                }
-                                // Reload entries
-                                let svc_reload = service.clone();
-                                let new_entries = spawn_blocking(move || svc_reload.load())
-                                    .await?
-                                    .map_err(|e| TuiError::Message(e.to_string()))?;
-                                self.replace_entries(new_entries.entries);
+                                    .map_err(TuiError::from)?
+                                };
+                                let new_entries = match saved {
+                                    Ok(entries) => entries,
+                                    Err(error) => {
+                                        self.toast(format!("Save failed: {error}"));
+                                        return Ok(());
+                                    }
+                                };
+                                self.replace_entries(new_entries);
                                 self.view = View::List;
                                 self.toast("Saved".to_string());
                             }
@@ -515,34 +533,48 @@ impl App {
                     _ => Ok(()),
                 }
             }
-            View::ConfirmDelete => {
-                match code {
-                    KeyCode::Esc | KeyCode::Char('n') => {
-                        self.cancel_confirm_delete();
-                        Ok(())
-                    }
-                    KeyCode::Char('y') => {
-                        if let Some(label) = self.selected_label() {
-                            let svc_rm = service.clone();
-                            let _ = spawn_blocking(move || svc_rm.remove_entry(&label)).await?;
-                            // Reload
-                            let svc_reload = service.clone();
-                            if let Ok(Ok(ents)) = spawn_blocking(move || svc_reload.load())
-                                .await
-                                .map_err(TuiError::from)
-                            {
-                                self.replace_entries(ents.entries);
-                            }
-                            self.view = View::List;
-                            self.toast("Deleted".to_string());
-                        } else {
-                            self.cancel_confirm_delete();
-                        }
-                        Ok(())
-                    }
-                    _ => Ok(()),
+            View::ConfirmDelete => match code {
+                KeyCode::Esc | KeyCode::Char('n') => {
+                    self.cancel_confirm_delete();
+                    Ok(())
                 }
-            }
+                KeyCode::Char('y') => {
+                    if let Some(label) = self.selected_label() {
+                        let svc_rm = service.clone();
+                        let deleted = spawn_blocking(move || {
+                            let mut update = svc_rm.begin_update()?;
+                            let before = update.data.entries.len();
+                            update
+                                .data
+                                .entries
+                                .retain(|entry| entry.label != label.as_str());
+                            if update.data.entries.len() == before {
+                                return Ok(None);
+                            }
+                            svc_rm.commit_update(&update)?;
+                            Ok::<_, crate::error::KeviError>(Some(update.data.entries))
+                        })
+                        .await?;
+                        match deleted {
+                            Ok(Some(entries)) => self.replace_entries(entries),
+                            Ok(None) => {
+                                self.toast("Entry no longer exists".into());
+                                return Ok(());
+                            }
+                            Err(error) => {
+                                self.toast(format!("Delete failed: {error}"));
+                                return Ok(());
+                            }
+                        }
+                        self.view = View::List;
+                        self.toast("Deleted".to_string());
+                    } else {
+                        self.cancel_confirm_delete();
+                    }
+                    Ok(())
+                }
+                _ => Ok(()),
+            },
         }
     }
 }

@@ -35,6 +35,7 @@ fn rotating_backups_keep_two_versions_and_prune() {
         pw,
     )
     .expect("save 1");
+    let first_ciphertext = fs::read(&path).unwrap();
 
     // Second content
     let e2 = VaultEntry {
@@ -52,6 +53,7 @@ fn rotating_backups_keep_two_versions_and_prune() {
         pw,
     )
     .expect("save 2");
+    let second_ciphertext = fs::read(&path).unwrap();
 
     // Third content
     let e3 = VaultEntry {
@@ -84,6 +86,8 @@ fn rotating_backups_keep_two_versions_and_prune() {
     assert!(b2.exists(), ".2 must exist");
     let b1_bytes = fs::read(&b1).unwrap();
     let b2_bytes = fs::read(&b2).unwrap();
+    assert_eq!(b1_bytes, second_ciphertext);
+    assert_eq!(b2_bytes, first_ciphertext);
     assert!(b1_bytes.starts_with(b"KEVI") && b2_bytes.starts_with(b"KEVI"));
     let b1_plain = decrypt_vault(&b1_bytes, pw).unwrap();
     let b2_plain = decrypt_vault(&b2_bytes, pw).unwrap();
@@ -101,6 +105,10 @@ fn rotating_backups_keep_two_versions_and_prune() {
     {
         let mode1 = fs::metadata(&b1).unwrap().permissions().mode() & 0o777;
         let mode2 = fs::metadata(&b2).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         assert_eq!(mode1, 0o600);
         assert_eq!(mode2, 0o600);
     }
