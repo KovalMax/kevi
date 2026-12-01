@@ -1,17 +1,26 @@
 use assert_cmd::prelude::*;
-use predicates::prelude::*;
 use std::process::Command;
 
 #[test]
 fn kevi_version_reports_build_metadata() {
     let mut cmd = Command::cargo_bin("kevi").unwrap();
     cmd.arg("--version");
-    // Clap prints the long_version when --version is used; ensure key fields exist
-    cmd.assert().success().stdout(
-        predicate::str::contains("version:")
-            .and(predicate::str::contains("git sha:"))
-            .and(predicate::str::contains("build time (UTC):"))
-            .and(predicate::str::contains("target:"))
-            .and(predicate::str::contains("features:")),
-    );
+    let output = cmd.assert().success();
+    let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+    assert!(stdout.contains(concat!("version: ", env!("CARGO_PKG_VERSION"))));
+    let revision = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("revision: "))
+        .expect("revision line");
+    if let Some(tag) = option_env!("KEVI_RELEASE_TAG") {
+        assert_eq!(revision, tag);
+    } else {
+        assert!(
+            revision == "unknown"
+                || (revision.len() >= 12 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        );
+    }
+    for field in ["build time (UTC):", "target:", "features:"] {
+        assert!(stdout.contains(field));
+    }
 }
