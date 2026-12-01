@@ -238,6 +238,10 @@ pub fn load_file_config_with_path() -> (PathBuf, FileConfig) {
     (path, cfg)
 }
 
+#[allow(
+    clippy::ptr_arg,
+    reason = "preserve the exact public kevi::api signature"
+)]
 pub async fn save_file_config(path: &PathBuf, cfg: &FileConfig) -> std::io::Result<()> {
     super::persistence::save(path, cfg)
 }
