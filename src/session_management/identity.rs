@@ -16,6 +16,14 @@ pub fn canonical_vault_path(path: &Path) -> VaultResult<PathBuf> {
                 return Ok(canonical);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::symlink_metadata(ancestor) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => {
+                        return Err(CacheError::Identity.into());
+                    }
+                    Ok(_) => return Err(CacheError::Identity.into()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return Err(CacheError::Identity.into()),
+                }
                 remainder.push(
                     ancestor
                         .file_name()

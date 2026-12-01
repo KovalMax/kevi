@@ -89,15 +89,25 @@ pub fn check_file_directory(candidate: &Path) -> VaultResult<()> {
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-        let parent = candidate
-            .parent()
-            .ok_or(CacheError::Identity)?
-            .canonicalize()
-            .map_err(|_| CacheError::Identity)?;
+        let parent = candidate.parent().ok_or(CacheError::Identity)?;
+        let absolute = std::path::absolute(parent).map_err(|_| CacheError::Identity)?;
         unsafe extern "C" {
             fn geteuid() -> u32;
         }
         let effective_uid = unsafe { geteuid() };
+        let mut traversed = std::path::PathBuf::new();
+        for component in absolute.components() {
+            traversed.push(component);
+            let metadata = fs::symlink_metadata(&traversed).map_err(|_| CacheError::Identity)?;
+            if metadata.file_type().is_symlink()
+                || !metadata.is_dir()
+                || (metadata.uid() != effective_uid && metadata.uid() != 0)
+                || metadata.permissions().mode() & 0o022 != 0
+            {
+                return Err(CacheError::CleanupConflict.into());
+            }
+        }
+        let parent = absolute.canonicalize().map_err(|_| CacheError::Identity)?;
         for directory in parent.ancestors() {
             let metadata = fs::metadata(directory).map_err(|_| CacheError::Identity)?;
             let owner = metadata.uid();

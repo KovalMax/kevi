@@ -104,6 +104,30 @@ fn symlinks_and_non_utf8_paths_have_lossless_consistent_identity() {
 }
 
 #[test]
+#[cfg(unix)]
+fn dangling_vault_alias_does_not_report_successful_cleanup() {
+    let dir = cleanup_test_dir();
+    let vault = dir.path().join("vault.ron");
+    let alias = dir.path().join("alias.ron");
+    std::fs::write(&vault, b"dummy").unwrap();
+    std::os::unix::fs::symlink(&vault, &alias).unwrap();
+    assert_eq!(
+        path_identity(&vault).unwrap(),
+        path_identity(&alias).unwrap()
+    );
+    std::fs::remove_file(&vault).unwrap();
+    let cleanup = Cleanup::default();
+    assert!(matches!(
+        clear_with(&alias, &cleanup),
+        Err(KeviError::CacheCleanup(failures)) if failures.contains(&CacheError::Identity)
+    ));
+    assert!(cleanup.native.lock().unwrap().is_empty());
+    assert!(cleanup.files.lock().unwrap().is_empty());
+    assert!(canonical_vault_path(&alias.join("nested/vault")).is_err());
+    assert!(canonical_vault_path(&dir.path().join("missing/nested/vault")).is_ok());
+}
+
+#[test]
 fn cleanup_attempts_current_targets_after_native_errors_and_missing_only_succeeds() {
     let dir = cleanup_test_dir();
     let vault = dir.path().join("vault.ron");

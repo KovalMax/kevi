@@ -83,6 +83,37 @@ fn public_clear_removes_recognizable_cache_session_in_protected_directory() {
 
 #[test]
 #[cfg(all(unix, not(target_os = "macos")))]
+fn public_clear_rejects_untrusted_symlink_prefix() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let home = std::env::var_os("HOME").expect("protected home");
+    let directory = tempfile::tempdir_in(home).unwrap();
+    let safe = directory.path().join("safe");
+    let unsafe_parent = directory.path().join("unsafe");
+    std::fs::create_dir(&safe).unwrap();
+    std::fs::create_dir(&unsafe_parent).unwrap();
+    let path = safe.join("session");
+    FileDerivedKeySessionStore::new(path.clone())
+        .save_cached(&stored_session(), Duration::from_secs(60))
+        .unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let alias = unsafe_parent.join("alias");
+    symlink(&safe, &alias).unwrap();
+    assert!(matches!(
+        clear(&alias.join("session")),
+        Err(KeviError::Cache(CacheError::CleanupConflict))
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    std::fs::set_permissions(&unsafe_parent, std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(matches!(
+        clear(&alias.join("session")),
+        Err(KeviError::Cache(CacheError::CleanupConflict))
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn public_clear_preserves_generic_ron_session_written_by_public_save() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("generic-session.ron");
