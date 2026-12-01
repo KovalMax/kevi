@@ -286,6 +286,19 @@ Calendar tags do not change the Cargo version, build release
 artifacts, or publish a GitHub Release. A GitHub Release for a calendar tag may
 be created manually later.
 
+To build a binary for a manual calendar release, check out the tag locally and
+pass it explicitly:
+
+```sh
+KEVI_RELEASE_TAG=v2026.12.01.42 cargo build --release --locked -p kevi
+```
+
+The build fails if the tag is missing or does not point to `HEAD`. `kevi --version`
+shows the Cargo version and the selected tag on the `revision:` line. Without
+`KEVI_RELEASE_TAG`, the revision is the short Git SHA (or `unknown` when Git
+metadata is unavailable). This label only checks local Git refs; it does not
+verify that the worktree is clean or attest to how the binary was built.
+
 Automated binary releases use stable `vX.Y.Z` tags that must exactly match the
 package version at that tag. Published assets include Linux and macOS archives, the Linux
 CycloneDX SBOM, and `SHA256SUMS.txt`. A configured signing key must produce
