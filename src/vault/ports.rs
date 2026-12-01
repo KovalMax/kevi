@@ -26,6 +26,19 @@ impl<T: VaultCodec + ?Sized> VaultCodec for Arc<T> {
 pub trait ByteStore: Send + Sync {
     fn read(&self) -> VaultResult<Vec<u8>>;
     fn write(&self, bytes: &[u8]) -> VaultResult<()>;
+
+    /// Check mutation eligibility and read the existing bytes, or return `None`
+    /// if the destination is absent. The default retains empty-store semantics.
+    fn read_for_update(&self) -> VaultResult<Option<Vec<u8>>> {
+        self.read()
+            .map(|bytes| (!bytes.is_empty()).then_some(bytes))
+    }
+
+    /// Persist a newly authenticated vault. Filesystem stores must not replace
+    /// an existing destination through this method.
+    fn write_new(&self, bytes: &[u8]) -> VaultResult<()> {
+        self.write(bytes)
+    }
 }
 
 impl<T: ByteStore + ?Sized> ByteStore for Arc<T> {
@@ -35,6 +48,14 @@ impl<T: ByteStore + ?Sized> ByteStore for Arc<T> {
 
     fn write(&self, bytes: &[u8]) -> VaultResult<()> {
         (**self).write(bytes)
+    }
+
+    fn read_for_update(&self) -> VaultResult<Option<Vec<u8>>> {
+        (**self).read_for_update()
+    }
+
+    fn write_new(&self, bytes: &[u8]) -> VaultResult<()> {
+        (**self).write_new(bytes)
     }
 }
 

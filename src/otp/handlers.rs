@@ -12,7 +12,7 @@ use crate::otp::totp::{build_totp, validate_totp_params};
 use crate::vault::models::VaultData;
 use crate::vault::service::VaultService;
 use inquire::Confirm;
-use kevi_core::otp::service::{OtpDomainService, OtpUpsertError, OtpVaultRepository};
+use kevi_core::otp::service::{OtpDomainService, OtpUpsertError};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -107,10 +107,15 @@ impl<'config> OtpHandlers<'config> {
         // Validate by constructing a TOTP
         build_totp(&entry)?;
 
-        let domain_service = OtpDomainService::new(VaultServiceOtpRepository {
-            service: self.service.as_ref(),
-        });
-        match domain_service.upsert_entry(entry, opts.on_duplicate_override) {
+        let service = self.service.clone();
+        let override_existing = opts.on_duplicate_override;
+        let outcome = spawn_blocking(move || {
+            let update = service.begin_update().map_err(OtpUpsertError::Repository)?;
+            OtpDomainService::new(update.repository(&service))
+                .upsert_entry(entry, override_existing)
+        })
+        .await?;
+        match outcome {
             Ok(()) => {}
             Err(OtpUpsertError::DuplicateEntry(duplicate_name)) => {
                 return Err(OtpError::DuplicateEntry(duplicate_name));
@@ -240,9 +245,12 @@ impl<'config> OtpHandlers<'config> {
 
     /// Remove an OTP entry
     pub async fn handle_remove(&self, opts: OtpRemoveOptions) -> OtpResult<()> {
-        let data = Self::load_vault(self.service.clone()).await?;
+        let service = self.service.clone();
+        let update = spawn_blocking(move || service.begin_update())
+            .await?
+            .map_err(|error| OtpError::Message(error.to_string()))?;
 
-        if !Self::has_otp_entry(&data, &opts.name) {
+        if !Self::has_otp_entry(&update.data, &opts.name) {
             Self::print_otp_entry_not_found(&opts.name);
             return Ok(());
         }
@@ -259,10 +267,7 @@ impl<'config> OtpHandlers<'config> {
         let svc_rm = self.service.clone();
         let name_owned = opts.name.to_string();
         let removed = spawn_blocking(move || {
-            let domain_service = OtpDomainService::new(VaultServiceOtpRepository {
-                service: svc_rm.as_ref(),
-            });
-            domain_service.remove_entry(&name_owned)
+            OtpDomainService::new(update.repository(&svc_rm)).remove_entry(&name_owned)
         })
         .await
         .map_err(|e| OtpError::Message(e.to_string()))?
@@ -275,21 +280,5 @@ impl<'config> OtpHandlers<'config> {
         }
 
         Ok(())
-    }
-}
-
-struct VaultServiceOtpRepository<'service> {
-    service: &'service VaultService,
-}
-
-impl<'service> OtpVaultRepository for VaultServiceOtpRepository<'service> {
-    type Error = crate::error::KeviError;
-
-    fn load(&self) -> crate::domain::VaultResult<VaultData> {
-        self.service.load()
-    }
-
-    fn save(&self, data: &VaultData) -> crate::domain::VaultResult<()> {
-        self.service.save(data)
     }
 }

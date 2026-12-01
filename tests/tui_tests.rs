@@ -222,13 +222,10 @@ async fn search_mode_handles_chars_and_backspace() {
 async fn confirm_delete_modal() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("vault.ron");
-    env::set_var("KEVI_PASSWORD", "svcpass");
-    let store = Arc::new(FileByteStore::new(path.clone()));
-    let codec = Arc::new(RonCodec);
-    let resolver = Arc::new(CachedKeyResolver::new(path.clone()));
-    let service = Arc::new(VaultService::new(store, codec, resolver));
-
+    let service = isolated_service(path);
     let entries = vec![entry("to-delete", None)];
+    service.save(&kevi::api::VaultData::default()).unwrap();
+    service.add_entry(entries[0].clone()).unwrap();
     let mut app = App::new(entries);
     app.enter_confirm_delete();
     assert_eq!(app.view, View::ConfirmDelete);
@@ -250,24 +247,22 @@ async fn confirm_delete_modal() {
         .unwrap();
     assert_eq!(app.view, View::List);
     assert_eq!(app.visible_labels().len(), 0);
+    assert!(service.load().unwrap().entries.is_empty());
 }
 
 #[tokio::test]
 async fn edit_modal_form_navigation() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("vault.ron");
-    env::set_var("KEVI_PASSWORD", "svcpass");
-    let store = Arc::new(FileByteStore::new(path.clone()));
-    let codec = Arc::new(RonCodec);
-    let resolver = Arc::new(CachedKeyResolver::new(path.clone()));
-    let service = Arc::new(VaultService::new(store, codec, resolver));
-
+    let service = isolated_service(path);
     let entries = vec![VaultEntry {
         label: "edit-me".into(),
         username: Some(SecretString::new("olduser".into())),
         password: SecretString::new("oldpass".into()),
         notes: Some("old-note".into()),
     }];
+    service.save(&kevi::api::VaultData::default()).unwrap();
+    service.add_entry(entries[0].clone()).unwrap();
     let mut app = App::new(entries);
     app.enter_edit();
     assert_eq!(app.view, View::EditModal);
@@ -294,6 +289,7 @@ async fn edit_modal_form_navigation() {
         .await
         .unwrap();
     assert_eq!(app.view, View::List);
+    assert_eq!(service.load().unwrap().entries[0].label, "edit-me");
 
     // Esc → cancel
     app.enter_edit();

@@ -1,9 +1,16 @@
-use kevi::api::{load_file_config_with_path, save_file_config, Config, FileConfig};
+use kevi::api::{
+    load_file_config_with_path, save_file_config, Config, ConfigError, ConfigLoadError, FileConfig,
+};
 use serial_test::serial;
 use std::env;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use tempfile::tempdir;
+
+#[path = "support/private_config.rs"]
+mod private_config;
+use private_config::write_private_config;
 
 #[test]
 #[serial]
@@ -12,8 +19,31 @@ fn create_fails_for_unknown_cli_profile() {
     env::set_var("KEVI_CONFIG_DIR", td.path().join("cfg"));
     env::remove_var("KEVI_VAULT_PATH");
 
-    let err = Config::create(None, Some("missing".to_string())).expect_err("must fail");
-    assert!(err.to_string().contains("not defined"));
+    let legacy_create: fn(Option<PathBuf>, Option<String>) -> Result<Config, ConfigError> =
+        Config::create;
+    let err = legacy_create(None, Some("missing".into())).unwrap_err();
+    assert_eq!(legacy_profile_name(&err), "missing");
+    let expected = "profile \"missing\" is not defined in config.toml";
+    assert_eq!(err.to_string(), expected);
+    let err = Config::try_create(None, Some("missing".into())).unwrap_err();
+    assert_eq!(err.to_string(), expected);
+    assert!(matches!(
+        err,
+        ConfigLoadError::Profile(ConfigError::UnknownProfile(name)) if name == "missing"
+    ));
+    let invalid = ConfigError::InvalidProfile("work".into());
+    assert_eq!(legacy_profile_name(&invalid), "work");
+    assert_eq!(
+        invalid.to_string(),
+        "profile \"work\" is missing a vault_path"
+    );
+}
+
+// Downstream exhaustive matches and tuple constructors must still compile.
+fn legacy_profile_name(error: &ConfigError) -> &str {
+    match error {
+        ConfigError::UnknownProfile(name) | ConfigError::InvalidProfile(name) => name,
+    }
 }
 
 #[test]
@@ -22,13 +52,24 @@ fn load_file_config_defaults_on_invalid_toml() {
     let td = tempdir().expect("tempdir");
     let cfg_dir = td.path().join("cfg");
     let cfg_path = cfg_dir.join("kevi").join("config.toml");
-    fs::create_dir_all(cfg_path.parent().expect("parent")).expect("mkdir");
-    fs::write(&cfg_path, "not = [valid toml").expect("write invalid toml");
+    write_private_config(&cfg_path, "not = [valid toml");
     env::set_var("KEVI_CONFIG_DIR", &cfg_dir);
 
     let (_path, cfg) = load_file_config_with_path();
     assert!(cfg.vault_path.is_none());
     assert!(cfg.profiles.is_none());
+    let path = td.path().join("vault");
+    let error = Config::try_create(Some(path.clone()), None).unwrap_err();
+    assert!(matches!(error, ConfigLoadError::MalformedConfig));
+    assert_eq!(
+        error.to_string(),
+        "Kevi config is not valid TOML for this application"
+    );
+    assert!(!error.to_string().contains("not = ["));
+    assert!(matches!(
+        Config::create(Some(path), None),
+        Err(ConfigError::InvalidProfile(message)) if message == error.to_string()
+    ));
 }
 
 #[test]
@@ -37,13 +78,84 @@ fn load_file_config_defaults_on_invalid_utf8() {
     let td = tempdir().expect("tempdir");
     let cfg_dir = td.path().join("cfg");
     let cfg_path = cfg_dir.join("kevi").join("config.toml");
-    fs::create_dir_all(cfg_path.parent().expect("parent")).expect("mkdir");
-    fs::write(&cfg_path, [0xff, 0xfe, 0xfd]).expect("write invalid utf8");
+    write_private_config(&cfg_path, [0xff, 0xfe, 0xfd]);
     env::set_var("KEVI_CONFIG_DIR", &cfg_dir);
 
     let (_path, cfg) = load_file_config_with_path();
     assert!(cfg.vault_path.is_none());
     assert!(cfg.profiles.is_none());
+    let error = Config::try_create(Some(td.path().join("vault")), None).unwrap_err();
+    assert!(matches!(error, ConfigLoadError::MalformedConfig));
+}
+
+#[test]
+#[serial]
+fn try_create_reports_unsafe_storage_without_exposing_path_or_content() {
+    let td = tempdir().unwrap();
+    let cfg_path = td.path().join("kevi/config.toml");
+    write_private_config(&cfg_path, "# fixture-content");
+    fs::set_permissions(&cfg_path, fs::Permissions::from_mode(0o644)).unwrap();
+    env::set_var("KEVI_CONFIG_DIR", td.path());
+
+    let error = Config::try_create(Some(td.path().join("vault")), None).unwrap_err();
+    assert!(matches!(error, ConfigLoadError::UnsafeConfig));
+    let message = error.to_string();
+    assert!(message.contains("KEVI_CONFIG_DIR"));
+    assert!(!message.contains("fixture-content"));
+    assert!(!message.contains(td.path().to_str().unwrap()));
+}
+
+#[test]
+#[serial]
+fn try_create_distinguishes_unavailable_vault_location_and_invalid_count() {
+    let td = tempdir().unwrap();
+    env::set_var("KEVI_CONFIG_DIR", td.path());
+    env::remove_var("KEVI_VAULT_PATH");
+    env::set_var("KEVI_DATA_DIR", "");
+    let no_location = Config::try_create(None, None).unwrap_err();
+    env::remove_var("KEVI_DATA_DIR");
+    assert!(matches!(no_location, ConfigLoadError::NoVaultLocation));
+    assert!(no_location.to_string().contains("specify --path"));
+
+    let over_limit = "999999999999999999999999999999";
+    env::set_var("KEVI_BACKUPS", over_limit);
+    let error = Config::try_create(Some(td.path().join("vault")), None).unwrap_err();
+    env::remove_var("KEVI_BACKUPS");
+    assert!(matches!(error, ConfigLoadError::InvalidBackups(_)));
+    assert_eq!(error.to_string(), "backup count must be between 0 and 100");
+    assert!(!error.to_string().contains(over_limit));
+}
+
+#[test]
+#[serial]
+fn try_create_requires_config_location_only_for_an_explicit_profile() {
+    let td = tempdir().unwrap();
+    let home = env::var_os("HOME");
+    let xdg = env::var_os("XDG_CONFIG_HOME");
+    let config_dir = env::var_os("KEVI_CONFIG_DIR");
+    env::set_var("HOME", "relative-home");
+    env::remove_var("XDG_CONFIG_HOME");
+    env::remove_var("KEVI_CONFIG_DIR");
+    let explicit = Config::try_create(Some(td.path().join("vault")), None);
+    let profile = Config::try_create(None, Some("work".into()));
+    for (name, value) in [
+        ("HOME", home),
+        ("XDG_CONFIG_HOME", xdg),
+        ("KEVI_CONFIG_DIR", config_dir),
+    ] {
+        match value {
+            Some(value) => env::set_var(name, value),
+            None => env::remove_var(name),
+        }
+    }
+
+    assert_eq!(explicit.unwrap().vault_path, td.path().join("vault"));
+    let error = profile.unwrap_err();
+    assert!(matches!(error, ConfigLoadError::NoConfigDirectory));
+    assert_eq!(
+        error.to_string(),
+        "Kevi config location is unavailable; set KEVI_CONFIG_DIR"
+    );
 }
 
 #[tokio::test]
@@ -71,12 +183,10 @@ fn cli_profile_resolves_to_profile_vault_path() {
     let td = tempdir().expect("tempdir");
     let cfg_dir = td.path().join("cfg");
     let cfg_path = cfg_dir.join("kevi").join("config.toml");
-    fs::create_dir_all(cfg_path.parent().expect("parent")).expect("mkdir");
-    fs::write(
+    write_private_config(
         &cfg_path,
         "[profiles.work]\nvault_path = \"/tmp/work-vault.ron\"\n",
-    )
-    .expect("write config");
+    );
     env::set_var("KEVI_CONFIG_DIR", &cfg_dir);
 
     let cfg = Config::create(None, Some("work".to_string())).expect("profile config");
@@ -89,12 +199,10 @@ fn default_profile_missing_falls_back_to_file_vault_path() {
     let td = tempdir().expect("tempdir");
     let cfg_dir = td.path().join("cfg");
     let cfg_path = cfg_dir.join("kevi").join("config.toml");
-    fs::create_dir_all(cfg_path.parent().expect("parent")).expect("mkdir");
-    fs::write(
+    write_private_config(
         &cfg_path,
         "default_profile = \"missing\"\nvault_path = \"/tmp/fallback-vault.ron\"\n",
-    )
-    .expect("write config");
+    );
     env::set_var("KEVI_CONFIG_DIR", &cfg_dir);
     env::remove_var("KEVI_VAULT_PATH");
 
@@ -108,8 +216,7 @@ fn invalid_env_values_fall_back_to_config_values() {
     let td = tempdir().expect("tempdir");
     let cfg_dir = td.path().join("cfg");
     let cfg_path = cfg_dir.join("kevi").join("config.toml");
-    fs::create_dir_all(cfg_path.parent().expect("parent")).expect("mkdir");
-    fs::write(&cfg_path, "clipboard_ttl = 25\nbackups = 4\n").expect("write config");
+    write_private_config(&cfg_path, "clipboard_ttl = 25\nbackups = 4\n");
     env::set_var("KEVI_CONFIG_DIR", &cfg_dir);
     env::set_var("KEVI_CLIP_TTL", "not-a-number");
     env::set_var("KEVI_BACKUPS", "bad-value");
@@ -117,6 +224,8 @@ fn invalid_env_values_fall_back_to_config_values() {
     let cfg = Config::create(None, None).expect("config with fallback values");
     assert_eq!(cfg.clipboard_ttl, Some(25));
     assert_eq!(cfg.backups, Some(4));
+    env::remove_var("KEVI_BACKUPS");
+    env::remove_var("KEVI_CLIP_TTL");
 }
 
 #[test]
@@ -125,12 +234,10 @@ fn default_profile_resolves_to_profile_path_when_present() {
     let td = tempdir().expect("tempdir");
     let cfg_dir = td.path().join("cfg");
     let cfg_path = cfg_dir.join("kevi").join("config.toml");
-    fs::create_dir_all(cfg_path.parent().expect("parent")).expect("mkdir");
-    fs::write(
+    write_private_config(
         &cfg_path,
         "default_profile = \"work\"\n[profiles.work]\nvault_path = \"/tmp/work-default.ron\"\n",
-    )
-    .expect("write config");
+    );
     env::set_var("KEVI_CONFIG_DIR", &cfg_dir);
     env::remove_var("KEVI_VAULT_PATH");
 

@@ -112,12 +112,14 @@ See [SECURITY.md](SECURITY.md) for the threat model, detailed cache guarantees, 
 - Generator defaults: length `20`, lower+upper+digits+symbols on, ambiguous avoided, passphrase off (6 words, `:` separator).
 
 ## How Kevi picks paths and TTLs
-- Vault resolution (highest precedence): `--path` → `--profile` (from config) → `KEVI_VAULT_PATH` → `config.toml` `vault_path` → default `$KEVI_DATA_DIR/kevi/vault.ron` (or `~/.kevi/vault.ron`).
+- Vault resolution (highest precedence): `--path` → `--profile` (from config) → `KEVI_VAULT_PATH` → config `default_profile` → config `vault_path` → platform data location (overridable via `KEVI_DATA_DIR`), then `~/.kevi/vault.ron` if only a home directory is available. If no default location is available, specify `--path` or `KEVI_VAULT_PATH`.
 - Clipboard TTL: CLI `--ttl` → env `KEVI_CLIP_TTL` → config `clipboard_ttl` → default `20s`.
 - Unlock cache TTL: CLI `--ttl` → env `KEVI_UNLOCK_TTL` → default `900s`.
   Invalid environment values retain the `900s` fallback. Deadlines are fixed when persisted; cache hits never extend them. TTL `0` bypasses cache reads/writes for that invocation and **leaves any existing session untouched**.
 - Generator: CLI flags override `KEVI_GEN_*` env vars, which override `config.toml` generator keys, which override built-in defaults.
-- Backups kept per write: env `KEVI_BACKUPS` → config `backups` → built-in default.
+- Backup rotation: env `KEVI_BACKUPS` → config `backups` → default `2`. Valid counts are `0`–`100`. `0` disables rotation; it does not delete existing backups.
+- Reserve `<vault>.1` through `<vault>.N` for backups. Do not place another vault at one of those names: Kevi cannot distinguish its ciphertext from an ordinary backup.
+- Vault file symlinks remain usable for reading and locking. To modify a vault, use the symlink's target path. A backup failure stops the primary replacement; earlier steps in backup rotation may already have changed backup files.
 
 ## Common first-run pitfalls
 
@@ -248,11 +250,15 @@ kevi otp get github --json
 
 ## Configuration & environment
 
-- Config file: `$XDG_CONFIG_HOME/kevi/config.toml` (or `~/.config/kevi/config.toml`); override base dir with `KEVI_CONFIG_DIR`.
-- Data dir: `$XDG_DATA_HOME/kevi` (or `~/.local/share/kevi`); override with `KEVI_DATA_DIR`.
+- Config file: `$XDG_CONFIG_HOME/kevi/config.toml` (or `~/.config/kevi/config.toml`) on Linux and `~/Library/Application Support/kevi/config.toml` on macOS. Override the base directory with `KEVI_CONFIG_DIR`.
+- The Kevi config directory and file must be owned by your effective user, with owner-only permissions (`0700` and `0600`, or stricter if usable), under trusted ancestors. The same checks apply to overrides. Existing permissions are not changed automatically. If Kevi rejects the location, check ownership, modes, and macOS ACLs or move the config to a trusted location. Malformed or unsafe configs are not overwritten.
+- Without a config location, ordinary vault commands use built-in config defaults; explicit profile selection and `kevi profile` require a config location (`KEVI_CONFIG_DIR`). Kevi does not search the working directory for implicit config or vault files. Profile list, show, and default-without-arguments do not write config.
+- `kevi lock --path <vault>` uses guarded session cleanup directly, even when config or backup settings are invalid. Without `--path`, lock still requires successful config resolution.
+- Data dir: `$XDG_DATA_HOME/kevi` (or `~/.local/share/kevi`) on Linux and `~/Library/Application Support/kevi` on macOS; override with `KEVI_DATA_DIR`.
 - `config.toml` keys: `vault_path`, `clipboard_ttl`, `backups`, `default_profile`, `[profiles.<name>].vault_path`, generator defaults (`generator_length`, `generator_words`, `generator_sep`, `avoid_ambiguous`).
 - Env vars: `KEVI_PASSWORD`, `KEVI_VAULT_PATH`, `KEVI_CLIP_TTL`, `KEVI_UNLOCK_TTL`, `KEVI_BACKUPS`, `KEVI_GEN_LENGTH`, `KEVI_GEN_WORDS`, `KEVI_GEN_SEP`, `KEVI_AVOID_AMBIGUOUS`.
 - Precedence: CLI flags → env vars → config file → built‑in defaults.
+- Rust callers can use `kevi::api::Config::try_create` for typed, sanitized configuration diagnostics. `Config::create` retains the legacy `ConfigError` shape, which cannot accurately categorize non-profile failures.
 
 ### Derived-key cache
 
