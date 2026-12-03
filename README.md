@@ -360,7 +360,7 @@ This repository includes a GitHub Actions workflow that runs:
 * `cargo build --workspace`
 * Full workspace tests on Linux with `memlock`, and on macOS without it.
 * Dependency audit on pull requests that change `Cargo.toml`, `Cargo.lock`, or the audit workflow.
-* Coverage reporting with `cargo llvm-cov` on macOS.
+* Coverage reporting with `cargo llvm-cov` on Linux.
 * A documentation link check; broken-link findings are reported but are non-fatal.
 
 You can mirror these steps locally before pushing changes.
