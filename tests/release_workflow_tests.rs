@@ -66,8 +66,16 @@ fn release_workflow_validates_stable_exact_tag_and_merges_before_signing() {
 fn dependency_audit_is_blocking_and_does_not_publish_with_a_github_token() {
     let workflow = include_str!("../.github/workflows/audit.yml").replace("\r\n", "\n");
 
-    assert!(workflow.contains("pull_request:\n    paths:"));
-    assert!(workflow.contains("- '.github/workflows/audit.yml'"));
+    let (_, events) = workflow
+        .split_once("\non:\n")
+        .expect("audit has an on block");
+    let events = events
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .take_while(|line| line.starts_with(' ') || line.is_empty())
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(events, ["  pull_request:"], "audit runs on all PRs");
     assert!(workflow.contains("permissions:\n  contents: read"));
     assert!(!workflow.contains("contents: write"));
     assert!(!workflow.contains("permissions: write-all"));
