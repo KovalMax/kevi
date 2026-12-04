@@ -606,3 +606,53 @@ async fn edit_modal_updates_an_existing_entry_and_delete_empty_selection_cancels
         .unwrap();
     assert_eq!(empty_app.view, View::Details);
 }
+
+#[tokio::test]
+async fn details_navigation_and_stale_edit_or_delete_show_feedback() {
+    let directory = tempdir().unwrap();
+    let service = isolated_service(directory.path().join("vault.ron"));
+    service.save(&kevi::api::VaultData::default()).unwrap();
+
+    let mut app = App::new(vec![entry("stale", Some("secret"))]);
+
+    // Details back-to-list keys (q, Left, h) and open-add (a)
+    for back_key in [KeyCode::Char('q'), KeyCode::Left, KeyCode::Char('h')] {
+        app.enter_details();
+        app.handle_key_event(back_key, 10, service.clone())
+            .await
+            .unwrap();
+        assert_eq!(app.view, View::List);
+    }
+
+    app.enter_details();
+    app.handle_key_event(KeyCode::Char('a'), 10, service.clone())
+        .await
+        .unwrap();
+    assert_eq!(app.view, View::AddModal);
+    // Unhandled key in AddModal is a no-op
+    app.handle_key_event(KeyCode::Up, 10, service.clone())
+        .await
+        .unwrap();
+    assert_eq!(app.view, View::AddModal);
+
+    // Stale edit (entry does not exist in persisted vault) shows failure toast
+    app.enter_edit();
+    app.handle_key_event(KeyCode::Enter, 10, service.clone())
+        .await
+        .unwrap();
+    assert!(app
+        .toast_message()
+        .is_some_and(|msg| msg.contains("entry no longer exists")));
+
+    // Stale delete (entry does not exist in persisted vault) shows failure toast
+    app.back_to_list();
+    app.enter_confirm_delete();
+    app.handle_key_event(KeyCode::Tab, 10, service.clone())
+        .await
+        .unwrap();
+    assert_eq!(app.view, View::ConfirmDelete);
+    app.handle_key_event(KeyCode::Char('y'), 10, service)
+        .await
+        .unwrap();
+    assert_eq!(app.toast_message(), Some("Entry no longer exists"));
+}

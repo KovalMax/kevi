@@ -459,3 +459,28 @@ async fn otp_remove_existing_with_yes_flag_removes_entry() {
     let data = h.service.load().expect("load");
     assert!(data.otps.iter().all(|e| e.name != "to-remove"));
 }
+
+#[tokio::test]
+async fn otp_list_text_mode_without_issuer_executes() {
+    let h = make_harness();
+
+    let add_opts = OtpAddOptions {
+        name: "no-issuer".into(),
+        secret: Some("JBSWY3DPEHPK3PXP".into()),
+        from_uri: None,
+        issuer: None,
+        username: None,
+        digits: 6,
+        period: 30,
+        algorithm: OtpAlgorithm::Sha1,
+        notes: None,
+        on_duplicate_override: false,
+    };
+    h.handlers.handle_add(&add_opts).await.expect("add ok");
+
+    let list_opts = OtpListOptions {
+        query: None,
+        json: false,
+    };
+    h.handlers.handle_list(list_opts).await.expect("list ok");
+}

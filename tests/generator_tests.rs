@@ -179,3 +179,84 @@ fn strength_estimators_scale_with_entropy() {
     assert_eq!(strength_label(100.0), "strong");
     assert_eq!(strength_label(130.0), "excellent");
 }
+
+#[test]
+fn passphrase_rejects_empty_wordlist() {
+    let rng = Arc::new(SeqRng::new(&[0, 1]));
+    let gen = DefaultPasswordGenerator::new_with_wordlist(rng, &[]);
+    let policy = GenPolicy {
+        passphrase: true,
+        words: 3,
+        ..GenPolicy::default()
+    };
+    let err = gen.generate(&policy).unwrap_err();
+    assert!(err.to_string().contains("wordlist empty"));
+}
+
+#[test]
+fn char_generator_handles_single_char_and_rejection_sampling_retry() {
+    let rng = Arc::new(SeqRng::new(&[u32::MAX, 0]));
+    let gen = DefaultPasswordGenerator::new(rng);
+    let policy = GenPolicy {
+        length: 1,
+        lower: true,
+        upper: false,
+        digits: false,
+        symbols: false,
+        ..GenPolicy::default()
+    };
+    let generated = gen.generate(&policy).unwrap();
+    assert_eq!(generated, "a");
+}
+
+#[test]
+fn strength_estimators_handle_empty_pools_and_individual_classes() {
+    let empty_policy = GenPolicy {
+        length: 16,
+        lower: false,
+        upper: false,
+        digits: false,
+        symbols: false,
+        ..GenPolicy::default()
+    };
+    assert_eq!(estimate_bits_char_mode(&empty_policy), 0.0);
+    assert_eq!(estimate_bits_passphrase(4, 0), 0.0);
+
+    for policy in [
+        GenPolicy {
+            length: 10,
+            lower: true,
+            upper: false,
+            digits: false,
+            symbols: false,
+            ..GenPolicy::default()
+        },
+        GenPolicy {
+            length: 10,
+            lower: false,
+            upper: true,
+            digits: false,
+            symbols: false,
+            ..GenPolicy::default()
+        },
+        GenPolicy {
+            length: 10,
+            lower: false,
+            upper: false,
+            digits: true,
+            symbols: false,
+            ..GenPolicy::default()
+        },
+        GenPolicy {
+            length: 10,
+            lower: false,
+            upper: false,
+            digits: false,
+            symbols: true,
+            avoid_ambiguous: true,
+            ..GenPolicy::default()
+        },
+    ] {
+        assert!(estimate_bits_char_mode(&policy) > 0.0);
+    }
+}
