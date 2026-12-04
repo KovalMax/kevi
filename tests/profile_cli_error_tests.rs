@@ -151,3 +151,18 @@ fn profile_config_file_kept_consistent_after_clear() {
     assert!(content.contains("[profiles.work]"));
     assert!(!content.contains("default_profile = \"work\""));
 }
+
+#[test]
+fn profile_rm_unknown_fails() {
+    let td = tempdir().expect("tempdir");
+    let config_dir = td.path().join("config");
+
+    let mut cmd = Command::cargo_bin("kevi").expect("binary");
+    cmd.env("KEVI_CONFIG_DIR", &config_dir)
+        .arg("profile")
+        .arg("rm")
+        .arg("missing");
+    cmd.assert().failure().stderr(predicate::str::contains(
+        "profile \"missing\" is not defined",
+    ));
+}

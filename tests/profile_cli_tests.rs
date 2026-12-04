@@ -65,4 +65,40 @@ fn profile_add_list_default_flow() {
     let content = fs::read_to_string(config_path).unwrap();
     assert!(content.contains("[profiles.work]"));
     assert!(content.contains("default_profile = \"work\""));
+
+    // 7. List again now shows the (default) marker
+    let mut cmd = Command::cargo_bin("kevi").unwrap();
+    cmd.env("KEVI_CONFIG_DIR", config_dir.to_str().unwrap())
+        .arg("profile")
+        .arg("list");
+    cmd.assert().success().stdout(predicate::str::contains(
+        "work -> /tmp/work-vault.ron (default)",
+    ));
+
+    // 8. Show existing profile
+    let mut cmd = Command::cargo_bin("kevi").unwrap();
+    cmd.env("KEVI_CONFIG_DIR", config_dir.to_str().unwrap())
+        .arg("profile")
+        .arg("show")
+        .arg("work");
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("profile: work"))
+        .stdout(predicate::str::contains("vault_path: /tmp/work-vault.ron"));
+
+    // 9. Clear default and verify default query reports none set
+    let mut cmd = Command::cargo_bin("kevi").unwrap();
+    cmd.env("KEVI_CONFIG_DIR", config_dir.to_str().unwrap())
+        .arg("profile")
+        .arg("default")
+        .arg("--clear");
+    cmd.assert().success();
+
+    let mut cmd = Command::cargo_bin("kevi").unwrap();
+    cmd.env("KEVI_CONFIG_DIR", config_dir.to_str().unwrap())
+        .arg("profile")
+        .arg("default");
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("No default profile set."));
 }

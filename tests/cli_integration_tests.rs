@@ -139,6 +139,54 @@ fn cli_otp_add_get_and_list_round_trip() {
     assert_eq!(otp.digits, 6);
     assert_eq!(otp.period, 30);
     assert_eq!(otp.notes.as_deref(), Some("otp-note"));
+
+    // Add SHA256 and SHA512 OTP entries via CLI and remove one with --yes
+    Command::cargo_bin("kevi")
+        .unwrap()
+        .env("KEVI_PASSWORD", pw)
+        .arg("otp")
+        .arg("add")
+        .arg("sha256-entry")
+        .arg("--secret")
+        .arg("JBSWY3DPEHPK3PXP")
+        .arg("--algorithm")
+        .arg("sha256")
+        .arg("--path")
+        .arg(path.to_string_lossy().to_string())
+        .assert()
+        .success();
+
+    Command::cargo_bin("kevi")
+        .unwrap()
+        .env("KEVI_PASSWORD", pw)
+        .arg("otp")
+        .arg("add")
+        .arg("sha512-entry")
+        .arg("--secret")
+        .arg("JBSWY3DPEHPK3PXP")
+        .arg("--algorithm")
+        .arg("sha512")
+        .arg("--path")
+        .arg(path.to_string_lossy().to_string())
+        .assert()
+        .success();
+
+    Command::cargo_bin("kevi")
+        .unwrap()
+        .env("KEVI_PASSWORD", pw)
+        .arg("otp")
+        .arg("rm")
+        .arg("sha256-entry")
+        .arg("--yes")
+        .arg("--path")
+        .arg(path.to_string_lossy().to_string())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("sha256-entry"));
+
+    let updated: VaultData = load_vault_file(&path, pw).expect("reload vault");
+    assert!(updated.otps.iter().all(|o| o.name != "sha256-entry"));
+    assert!(updated.otps.iter().any(|o| o.name == "sha512-entry"));
 }
 
 #[test]
