@@ -119,7 +119,7 @@ See [SECURITY.md](SECURITY.md) for the threat model, detailed cache guarantees, 
 - Generator: CLI flags override `KEVI_GEN_*` env vars, which override `config.toml` generator keys, which override built-in defaults.
 - Backup rotation: env `KEVI_BACKUPS` → config `backups` → default `2`. Valid counts are `0`–`100`. `0` disables rotation; it does not delete existing backups.
 - Reserve `<vault>.1` through `<vault>.N` for backups. Do not place another vault at one of those names: Kevi cannot distinguish its ciphertext from an ordinary backup.
-- Vault file symlinks remain usable for reading and locking. To modify a vault, use the symlink's target path. A backup failure stops the primary replacement; earlier steps in backup rotation may already have changed backup files.
+- Vault file symlinks remain usable for reading and locking while their targets exist. A dangling alias fails identity resolution; restore the target or lock using its known target path. To modify a vault, use the symlink's target path. A backup failure stops the primary replacement; earlier steps in backup rotation may already have changed backup files.
 
 ## Common first-run pitfalls
 
@@ -173,6 +173,8 @@ Global option: `--profile <name>` resolves vault path via a named profile before
 - `kevi lock [--path <FILE>]` — Attempt cleanup of the current native account and current-format file entry, independent of the selected backend. Legacy accounts and historical file names are not inspected, imported, migrated, or removed; existing legacy entries may remain and do not make current-session cleanup fail. Current file targets must pass safe parent/ancestor and identity checks. Ambiguous or unsafe current files are preserved and reported as partial cleanup failures; other current targets are still attempted. File cleanup fails closed on macOS because ACL safety cannot be verified.
   - `--path <FILE>`: vault override.
 - The public session-file `clear` API is guarded cleanup of the current cache format, not a generic serialized-session delete. It removes only a bounded, valid current envelope from a verified directory. Legacy RON envelopes, generic `save<T>` output, bare key-shaped records, ordinary/vault/ambiguous files are preserved; a missing file is a no-op. Generic `save<T>`/`load<T>` retain their signatures, but both return `CacheError::Unavailable` on macOS because safe generic file storage is not established there. On Linux, they provide generic expiring file-session persistence; output remains ineligible for guarded deletion.
+
+  On Linux, cleanup rejects existing cache paths with symlinked parent components; use the verified canonical path instead.
   - Generic `save<T>` treats zero TTL as a no-I/O success on every platform and rejects nonzero fractional-second TTLs with `CacheError::InvalidTtl` before platform availability checks; persisted TTLs are never silently rounded down.
   - Current file cleanup checks are path-based and do not protect against same-user concurrent filesystem mutation; see `SECURITY.md`.
 - `kevi tui [--path <FILE>]` — Launch the interactive TUI against the resolved vault.
@@ -358,7 +360,7 @@ This repository includes a GitHub Actions workflow that runs:
 * `cargo build --workspace`
 * Full workspace tests on Linux with `memlock`, and on macOS without it.
 * Dependency audit on pull requests that change `Cargo.toml`, `Cargo.lock`, or the audit workflow.
-* Coverage reporting with `cargo llvm-cov` on macOS.
+* Coverage reporting with `cargo llvm-cov` on Linux.
 * A documentation link check; broken-link findings are reported but are non-fatal.
 
 You can mirror these steps locally before pushing changes.

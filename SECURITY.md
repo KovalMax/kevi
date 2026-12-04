@@ -218,7 +218,9 @@ with newly published sessions.
 
 Existing symlinks resolve to a common identity. New files use a path-identity
 namespace rather than replacing the vault extension. Missing-path cleanup resolves
-the nearest existing ancestor and remaining components where possible. Hard-link
+the nearest existing ancestor and remaining components where possible. A dangling
+symlink in that resolution fails closed instead of selecting an alias identity.
+Hard-link
 aliases, unknown historical paths and renames are not generally discoverable.
 
 TTL precedence is unlock flag, `KEVI_UNLOCK_TTL`, then 900 seconds; invalid
@@ -240,7 +242,9 @@ delete legacy native accounts or historical file names. Existing legacy entries
 may remain and do not cause current-lock failure. Current file cleanup removes
 only a valid current envelope. Every current file target requires Unix directory
 metadata to establish that the canonical parent and each ancestor is owned by the
-effective user or root and has no group- or other-write permission bits. Otherwise
+effective user or root and has no group- or other-write permission bits. On
+supported Unix platforms, symlinked parent components in an existing cleanup
+path are rejected rather than traversed. Otherwise
 the file is preserved, cleanup is reported as a sanitized partial failure, and
 remaining current targets are still attempted. File cleanup fails closed on
 macOS because ACL grants are not reliably evaluated, and on platforms where
