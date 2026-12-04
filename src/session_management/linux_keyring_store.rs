@@ -41,32 +41,51 @@ impl LinuxKeyringSessionStore {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "linux_keyring_store_test.rs"]
+mod tests;
+
+#[cfg(target_os = "linux")]
+fn load_from_entry(entry: &keyring_core::Entry) -> VaultResult<Option<DerivedKeyStored>> {
+    match entry.get_password() {
+        Ok(value) => DerivedKeyStored::decode(value.as_bytes()).map(Some),
+        Err(error) => match classify(error) {
+            CacheError::Missing => Ok(None),
+            kind => Err(kind.into()),
+        },
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn save_to_entry(entry: &keyring_core::Entry, stored: &DerivedKeyStored) -> VaultResult<()> {
+    let payload = stored.encode()?;
+    let text = std::str::from_utf8(&payload).map_err(|_| CacheError::Malformed)?;
+    entry
+        .set_password(text)
+        .map_err(|error| classify(error).into())
+}
+
+#[cfg(target_os = "linux")]
+fn clear_entry(entry: &keyring_core::Entry) -> VaultResult<()> {
+    match entry.delete_credential() {
+        Ok(()) => Ok(()),
+        Err(error) => match classify(error) {
+            CacheError::Missing => Ok(()),
+            CacheError::Denied => Err(CacheError::Denied.into()),
+            _ => Err(CacheError::Delete.into()),
+        },
+    }
+}
+
 #[cfg(target_os = "linux")]
 impl DerivedKeySessionStore for LinuxKeyringSessionStore {
     fn load_cached(&self) -> VaultResult<Option<DerivedKeyStored>> {
-        match self.entry()?.get_password() {
-            Ok(value) => DerivedKeyStored::decode(value.as_bytes()).map(Some),
-            Err(error) => match classify(error) {
-                CacheError::Missing => Ok(None),
-                kind => Err(kind.into()),
-            },
-        }
+        load_from_entry(&self.entry()?)
     }
     fn save_cached(&self, stored: &DerivedKeyStored, _ttl: std::time::Duration) -> VaultResult<()> {
-        let payload = stored.encode()?;
-        let text = std::str::from_utf8(&payload).map_err(|_| CacheError::Malformed)?;
-        self.entry()?
-            .set_password(text)
-            .map_err(|error| classify(error).into())
+        save_to_entry(&self.entry()?, stored)
     }
     fn clear_cached(&self) -> VaultResult<()> {
-        match self.entry()?.delete_credential() {
-            Ok(()) => Ok(()),
-            Err(error) => match classify(error) {
-                CacheError::Missing => Ok(()),
-                CacheError::Denied => Err(CacheError::Denied.into()),
-                _ => Err(CacheError::Delete.into()),
-            },
-        }
+        clear_entry(&self.entry()?)
     }
 }
