@@ -149,12 +149,51 @@ mod tests {
 
     #[test]
     fn reporting_copy_errors_does_not_panic() {
+        report_clipboard_copy_result(Ok(()));
         report_clipboard_copy_result(Err(ClipboardCopyError::Unavailable(KeviError::io(
             "clipboard unavailable",
         ))));
         report_clipboard_copy_result(Err(ClipboardCopyError::CopyFailed(KeviError::io(
             "copy failed",
         ))));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn ttl_seconds_reads_env_and_environment_warning_is_none_with_display() {
+        let prev_ttl = std::env::var_os("KEVI_CLIP_TTL");
+        std::env::set_var("KEVI_CLIP_TTL", "17");
+        let cfg = crate::config::app_config::Config {
+            vault_path: crate::domain::VaultPath::from(std::path::PathBuf::from("vault.ron")),
+            clipboard_ttl: Some(30),
+            backups: None,
+            generator_length: None,
+            generator_words: None,
+            generator_sep: None,
+            avoid_ambiguous: None,
+            default_profile: None,
+            profiles: std::collections::HashMap::new(),
+        };
+        assert_eq!(super::ttl_seconds(&cfg, None), 17);
+        match prev_ttl {
+            Some(v) => std::env::set_var("KEVI_CLIP_TTL", v),
+            None => std::env::remove_var("KEVI_CLIP_TTL"),
+        }
+
+        let prev = ["SSH_CONNECTION", "SSH_TTY", "DISPLAY"].map(std::env::var_os);
+        std::env::remove_var("SSH_CONNECTION");
+        std::env::remove_var("SSH_TTY");
+        std::env::set_var("DISPLAY", ":0");
+        assert_eq!(super::environment_warning(), None);
+        for (key, value) in ["SSH_CONNECTION", "SSH_TTY", "DISPLAY"]
+            .into_iter()
+            .zip(prev)
+        {
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
     }
 
     #[cfg(all(target_family = "unix", not(target_os = "macos")))]

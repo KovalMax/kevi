@@ -242,3 +242,63 @@ async fn add_rejects_duplicate_and_rm_missing_entry_without_mutation() {
     vault.handle_rm("absent", true).await.unwrap();
     assert_eq!(load_vault_file(&path, password).unwrap().entries.len(), 1);
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn vault_handlers_cover_default_init_empty_user_allow_ambiguous_show_and_dir_read() {
+    let directory = tempdir().unwrap();
+    let cfg_dir = directory.path().join("cfg");
+    let path = directory.path().join("vault.ron");
+    let password = "test-password";
+
+    let prev_cfg = env::var_os("KEVI_CONFIG_DIR");
+    let prev_pw = env::var_os("KEVI_PASSWORD");
+    env::set_var("KEVI_CONFIG_DIR", &cfg_dir);
+    env::set_var("KEVI_PASSWORD", password);
+
+    let config = Config::create(Some(path.clone()), None).unwrap();
+    let vault = Vault::create(&config);
+
+    // handle_init(None) uses self.config.vault_path
+    vault.handle_init(None).await.unwrap();
+    assert!(path.exists());
+
+    // handle_add with allow_ambiguous: true and empty username
+    vault
+        .handle_add(AddOptions {
+            generate: true,
+            length: Some(16),
+            no_lower: false,
+            no_upper: false,
+            no_digits: false,
+            no_symbols: false,
+            allow_ambiguous: true,
+            passphrase: false,
+            words: None,
+            sep: None,
+            label: Some("anon".into()),
+            user: Some(String::new()),
+            notes: Some(String::new()),
+        })
+        .await
+        .unwrap();
+
+    // handle_show prints Username: (none) and Notes: (none)
+    vault.handle_show("anon", false).await.unwrap();
+
+    // load_vault_file on a directory fails on read_to_end
+    #[cfg(unix)]
+    {
+        let dir_err = load_vault_file(directory.path(), password).unwrap_err();
+        assert!(dir_err.to_string().contains("Failed to read vault file"));
+    }
+
+    match prev_pw {
+        Some(v) => env::set_var("KEVI_PASSWORD", v),
+        None => env::remove_var("KEVI_PASSWORD"),
+    }
+    match prev_cfg {
+        Some(v) => env::set_var("KEVI_CONFIG_DIR", v),
+        None => env::remove_var("KEVI_CONFIG_DIR"),
+    }
+}
