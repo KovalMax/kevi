@@ -267,3 +267,95 @@ fn generator_env_overrides_are_applied() {
     env::remove_var("KEVI_GEN_SEP");
     env::remove_var("KEVI_AVOID_AMBIGUOUS");
 }
+
+#[test]
+#[serial]
+fn load_file_config_with_empty_config_dir_returns_empty_path_and_default() {
+    let previous = env::var_os("KEVI_CONFIG_DIR");
+    env::set_var("KEVI_CONFIG_DIR", "");
+
+    let (path, cfg) = load_file_config_with_path();
+    assert!(path.as_os_str().is_empty());
+    assert!(cfg.vault_path.is_none());
+
+    match previous {
+        Some(value) => env::set_var("KEVI_CONFIG_DIR", value),
+        None => env::remove_var("KEVI_CONFIG_DIR"),
+    }
+}
+
+#[test]
+#[serial]
+fn default_vault_path_reports_unavailable_when_data_and_home_dirs_are_unset() {
+    let td = tempdir().expect("tempdir");
+    let cfg_dir = td.path().join("cfg");
+    let previous = [
+        ("KEVI_CONFIG_DIR", env::var_os("KEVI_CONFIG_DIR")),
+        ("KEVI_VAULT_PATH", env::var_os("KEVI_VAULT_PATH")),
+        ("KEVI_DATA_DIR", env::var_os("KEVI_DATA_DIR")),
+        ("XDG_DATA_HOME", env::var_os("XDG_DATA_HOME")),
+        ("HOME", env::var_os("HOME")),
+    ];
+
+    env::set_var("KEVI_CONFIG_DIR", &cfg_dir);
+    env::remove_var("KEVI_VAULT_PATH");
+    env::remove_var("KEVI_DATA_DIR");
+    env::set_var("XDG_DATA_HOME", "relative-data");
+    env::set_var("HOME", "relative-home");
+
+    let result = Config::try_create(None, None);
+
+    for (key, value) in previous {
+        match value {
+            Some(v) => env::set_var(key, v),
+            None => env::remove_var(key),
+        }
+    }
+
+    assert!(matches!(result, Err(ConfigLoadError::NoVaultLocation)));
+}
+
+#[tokio::test]
+#[serial]
+async fn save_file_config_rejects_out_of_range_backups_and_unsafe_directory() {
+    let td = tempdir().expect("tempdir");
+    let cfg_dir = td.path().join("cfg");
+    let cfg_path = cfg_dir.join("kevi").join("config.toml");
+
+    let invalid_cfg = FileConfig {
+        backups: Some(101),
+        ..FileConfig::default()
+    };
+    let err = save_file_config(&cfg_path, &invalid_cfg)
+        .await
+        .expect_err("out-of-range backup count should fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unsafe_kevi_dir = td.path().join("unsafe").join("kevi");
+        std::fs::create_dir_all(&unsafe_kevi_dir).expect("create unsafe dir");
+        std::fs::set_permissions(&unsafe_kevi_dir, std::fs::Permissions::from_mode(0o777))
+            .expect("chmod 0777");
+        let unsafe_cfg_path = unsafe_kevi_dir.join("config.toml");
+
+        let save_err = save_file_config(&unsafe_cfg_path, &FileConfig::default())
+            .await
+            .expect_err("unsafe directory should fail save");
+        assert_eq!(save_err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        let previous = env::var_os("KEVI_CONFIG_DIR");
+        env::set_var("KEVI_CONFIG_DIR", td.path().join("unsafe"));
+        let (_, loaded) = load_file_config_with_path();
+        assert!(loaded.vault_path.is_none());
+        match previous {
+            Some(value) => env::set_var("KEVI_CONFIG_DIR", value),
+            None => env::remove_var("KEVI_CONFIG_DIR"),
+        }
+
+        std::fs::set_permissions(&unsafe_kevi_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("restore permissions");
+    }
+}

@@ -1,5 +1,5 @@
 use anyhow::Result;
-use kevi::api::{decrypt_vault, encrypt_vault};
+use kevi::api::{decrypt_vault, derive_key_argon2id, encrypt_vault};
 
 #[test]
 fn test_wrong_password_fails() {
@@ -30,4 +30,11 @@ fn test_header_prefix_is_kevi() -> Result<()> {
     let ct = encrypt_vault(b"data", pw)?;
     assert!(ct.starts_with(b"KEVI"));
     Ok(())
+}
+
+#[test]
+fn test_derive_key_rejects_short_salt() {
+    let err = derive_key_argon2id("pw", b"short", 64 * 1024, 3, 1)
+        .expect_err("short salt should fail Argon2 key derivation");
+    assert!(err.to_string().contains("argon2 key derivation failed"));
 }

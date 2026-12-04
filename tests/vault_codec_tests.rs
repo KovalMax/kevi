@@ -66,3 +66,10 @@ fn ron_codec_decode_rejects_invalid_ron() {
     let msg = format!("{err}");
     assert!(msg.contains("vault content"));
 }
+
+#[test]
+fn ron_codec_decode_rejects_invalid_utf8() {
+    let codec = RonCodec;
+    let err = codec.decode(&[0xff, 0xfe]).expect_err("invalid utf-8");
+    assert!(err.to_string().contains("not valid UTF-8 RON"));
+}

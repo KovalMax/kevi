@@ -484,3 +484,46 @@ async fn otp_list_text_mode_without_issuer_executes() {
     };
     h.handlers.handle_list(list_opts).await.expect("list ok");
 }
+
+#[tokio::test]
+async fn otp_add_rejects_invalid_base32_secret() {
+    let h = make_harness();
+
+    let add_opts = OtpAddOptions {
+        name: "bad-secret".into(),
+        secret: Some("NOT!VALID!BASE32!".into()),
+        from_uri: None,
+        issuer: None,
+        username: None,
+        digits: 6,
+        period: 30,
+        algorithm: OtpAlgorithm::Sha1,
+        notes: None,
+        on_duplicate_override: false,
+    };
+
+    let err = h.handlers.handle_add(&add_opts).await.unwrap_err();
+    assert!(err.to_string().to_lowercase().contains("base32"));
+}
+
+#[tokio::test]
+async fn otp_list_propagates_vault_load_error() {
+    let cfg = test_config();
+    let store: Arc<dyn ByteStore> = Arc::new(MemoryStore::new());
+    store.write(b"not-a-valid-kevi-vault").unwrap();
+    let codec: Arc<dyn VaultCodec> = Arc::new(RonCodec);
+    let resolver: Arc<dyn KeyResolver> =
+        Arc::new(FixedKeyResolver::new_for_password("test-password"));
+    let service = Arc::new(VaultService::new(store, codec, resolver));
+    let cfg_static: &'static Config = Box::leak(Box::new(cfg));
+    let handlers = OtpHandlers::create(cfg_static, service);
+
+    let err = handlers
+        .handle_list(OtpListOptions {
+            query: None,
+            json: false,
+        })
+        .await
+        .unwrap_err();
+    assert!(!err.to_string().is_empty());
+}

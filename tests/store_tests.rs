@@ -1,4 +1,6 @@
-use kevi::api::{load_vault_file, save_vault_file, VaultData, VaultEntry};
+use kevi::api::{
+    load_vault_file, save_vault_file, ByteStore, FileByteStore, VaultData, VaultEntry,
+};
 use secrecy::{ExposeSecret, SecretString};
 use tempfile::tempdir;
 
@@ -62,4 +64,28 @@ fn test_remove_entry() {
     let reloaded = load_vault_file(&_path, pw).unwrap();
     assert_eq!(reloaded.entries.len(), 1);
     assert_eq!(reloaded.entries[0].label, "two");
+}
+
+#[test]
+#[cfg(unix)]
+fn file_byte_store_reports_open_and_read_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+
+    // Reading a directory succeeds on File::open but fails on read_to_end
+    let dir_path = dir.path().join("vault-dir");
+    std::fs::create_dir(&dir_path).unwrap();
+    let dir_store = FileByteStore::new(dir_path);
+    let read_err = dir_store.read().unwrap_err();
+    assert!(read_err.to_string().contains("Failed to read vault file"));
+
+    // Reading a 000-mode file fails on File::open with non-NotFound error
+    let unreadable = dir.path().join("unreadable.ron");
+    std::fs::write(&unreadable, b"data").unwrap();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable_store = FileByteStore::new(unreadable.clone());
+    let open_err = unreadable_store.read().unwrap_err();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(open_err.to_string().contains("Failed to open vault file"));
 }

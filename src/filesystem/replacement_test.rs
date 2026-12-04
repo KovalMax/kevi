@@ -165,3 +165,37 @@ fn destination_rejects_symlink_and_non_regular_file() {
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
 }
+
+#[test]
+fn destination_resolves_parent_and_curdir_and_rejects_non_dir_or_symlink_loop() {
+    let directory = tempdir().unwrap();
+    let sub = directory.path().join("sub");
+    fs::create_dir(&sub).unwrap();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
+
+    // `.` and `..` traversal through an existing trusted directory succeeds
+    let dot_parent_path = directory
+        .path()
+        .join(".")
+        .join("sub")
+        .join("..")
+        .join("file");
+    assert!(
+        Destination::open(&dot_parent_path, false, ParentPolicy::Vault)
+            .unwrap()
+            .is_some()
+    );
+
+    // Ancestor component that is a regular file returns an error (ENOTDIR)
+    let blocker = directory.path().join("blocker");
+    fs::write(&blocker, b"file").unwrap();
+    assert!(Destination::open(&blocker.join("vault.ron"), false, ParentPolicy::Vault).is_err());
+
+    // Self-referencing symlink loop hits the ancestor symlink depth limit
+    let loop_link = directory.path().join("loop");
+    symlink("loop", &loop_link).unwrap();
+    let loop_err = Destination::open(&loop_link.join("vault.ron"), false, ParentPolicy::Vault)
+        .err()
+        .expect("symlink loop should fail");
+    assert_eq!(loop_err.kind(), io::ErrorKind::PermissionDenied);
+}
