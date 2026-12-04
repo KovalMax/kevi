@@ -206,3 +206,80 @@ fn failed_replace_cleans_temporary_and_never_follows_destination_symlink() {
         .file_type()
         .is_symlink());
 }
+
+#[test]
+#[cfg(all(unix, not(target_os = "macos")))]
+fn generic_session_load_handles_missing_malformed_expired_and_directory_paths() {
+    let dir = tempdir().unwrap();
+
+    let missing = dir.path().join("missing-session");
+    assert_eq!(load::<String>(&missing).unwrap(), None);
+
+    let malformed = dir.path().join("malformed-session");
+    std::fs::write(&malformed, b"not-valid-ron").unwrap();
+    assert_eq!(load::<String>(&malformed).unwrap(), None);
+
+    let expired = dir.path().join("expired-session");
+    std::fs::write(&expired, b"(expires_at_unix: 1, data: \"old\")").unwrap();
+    assert_eq!(load::<String>(&expired).unwrap(), None);
+
+    let directory_path = dir.path().join("session-dir");
+    std::fs::create_dir(&directory_path).unwrap();
+    assert!(matches!(
+        load::<String>(&directory_path),
+        Err(KeviError::Io(_))
+    ));
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "macos")))]
+fn generic_session_save_rejects_clock_overflow_ttl() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("overflow-session");
+    assert!(matches!(
+        save(&path, &"dummy", Duration::from_secs(u64::MAX)),
+        Err(KeviError::Cache(CacheError::Clock))
+    ));
+    assert!(!path.exists());
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "macos")))]
+fn file_session_read_and_write_report_permission_and_persist_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let directory_path = dir.path().join("session-as-dir");
+    std::fs::create_dir(&directory_path).unwrap();
+    let dir_store = FileDerivedKeySessionStore::new(directory_path);
+    assert!(matches!(
+        dir_store.load_cached(),
+        Err(KeviError::Cache(CacheError::Unavailable))
+    ));
+
+    let missing_parent = dir.path().join("no-such-dir").join("session");
+    let missing_parent_store = FileDerivedKeySessionStore::new(missing_parent);
+    let stored = DerivedKeyStored::issue(
+        "i".into(),
+        "f".into(),
+        &SecretBox::new(Box::new(vec![1; 32])),
+        Duration::from_secs(30),
+        &Fixed(100),
+    )
+    .unwrap();
+    assert!(matches!(
+        missing_parent_store.save_cached(&stored, Duration::from_secs(30)),
+        Err(KeviError::Cache(CacheError::Persist))
+    ));
+
+    let unreadable = dir.path().join("unreadable-session");
+    std::fs::write(&unreadable, b"{}").unwrap();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable_store = FileDerivedKeySessionStore::new(unreadable.clone());
+    let read_result = unreadable_store.load_cached();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(
+        read_result,
+        Err(KeviError::Cache(CacheError::Denied))
+    ));
+}
